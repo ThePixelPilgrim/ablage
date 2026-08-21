@@ -65,6 +65,25 @@ items/<YYYY>/<MM>/<id>/files/<name>
 - Nothing else lives in the repository. No cursors, no consumer state, no
   configuration. Consumer state is local to each consumer.
 
+### Two stages: `inbox/<id>` branches and `main`
+
+Producers on the phone do not know the remote's state. Each item is pushed as a
+**parentless commit** whose tree contains only `items/<YYYY>/<MM>/<id>/…`, to
+the branch **`refs/heads/inbox/<id>`**. Pushing a new ref can never be
+rejected as non-fast-forward, needs no fetch, and no rebase.
+
+Integration onto `main` is the CLI's job (`ablage pull`): fetch `inbox/*`,
+cherry-pick each root commit onto `main` (author, date and message preserved;
+paths are unique per item, so a cherry-pick cannot conflict), push `main`, then
+delete the integrated `inbox/<id>` branches on the remote. `main` therefore
+has exactly the linear one-commit-per-item history described above; it is
+simply assembled on the computer rather than on the phone.
+
+Consequence: until someone runs `ablage pull`, an item exists only as an
+`inbox/<id>` branch. Forgejo shows those as branches immediately, so nothing is
+invisible; consumers always start with `pull` anyway. `ablage post` on the
+computer writes to `main` directly — it has the repository.
+
 ### `item.json`
 
 ```json
@@ -157,14 +176,24 @@ Kotlin · Jetpack Compose + Material 3 · DataStore · WorkManager · JGit +
 Apache MINA SSHD. Same stack as Strohhalm, and most of the plumbing is copied
 from it (see "Reuse from Strohhalm").
 
-Git engine: **plain JGit** — `CloneCommand`, `AddCommand`, `CommitCommand`,
-`PushCommand`, `FetchCommand` — over JGit's `SshdSessionFactory`. It is the only
-push-capable library in the proven dependency set, and its SSH wiring is
-device-verified in Strohhalm. The repository is SHA-1 (JGit's limitation);
-Ablage creates the repository, so this is acceptable.
+Git engine: **plain JGit's object layer plus `PushCommand`** — `ObjectInserter`
+for blobs, `TreeFormatter` for trees, `CommitBuilder` for the commit, and
+`PushCommand` over JGit's `SshdSessionFactory`. No `CloneCommand`, no working
+tree, no index: files go straight from the content provider stream into the
+object database. JGit is the only push-capable library in the proven dependency
+set, and its SSH wiring is device-verified in Strohhalm. The repository is
+SHA-1 (JGit's limitation); Ablage creates the repository, so this is
+acceptable.
 
 Rejected alternatives:
 
+- **A working-tree clone on the phone** (`clone --depth 1`, `add`, `commit`,
+  `push`, rebase on rejection) — grows with every file ever shared, needs a
+  fetch before every push, and carries a rebase path. Replaced by the
+  orphan-commit design; see "Two stages".
+- **Grafting onto `main` on the phone** with a `filter=blob:none` partial fetch
+  — keeps the contract single-stage but depends on partial-clone support in the
+  client, which is unverified on Android, and keeps the fetch-and-rebase path.
 - **Forge REST API (Forgejo contents endpoint)** — no server of our own either,
   but base64 uploads, request-size caps, one forge only. Provider independence
   and offline capture decided against it.
@@ -183,14 +212,15 @@ Exactly two.
 1. **Share** — the `ACTION_SEND` / `ACTION_SEND_MULTIPLE` target for `*/*`.
    Shows what was received (thumbnail, link, or text), a comment field, the
    total size, and Save. Above 25 MB (adjustable in setup) a warning is shown;
-   Save stays enabled. Save copies the streams into the clone, writes
-   `item.json`, commits, enqueues a push, and finishes. No network on this path.
+   Save stays enabled. Save streams the files into the local object database,
+   writes `item.json` as a blob, builds the trees and the parentless commit,
+   records the pending push, and finishes. No network on this path.
    A share with no text and no files is refused with a message.
 2. **Setup / status** — the launcher activity. Remote URL; the device's public
    key with a copy button and a link to the forge's key page; a Verify button
-   that probes the host (trust-on-first-use host-key confirmation) and performs
-   the initial clone; the number of unpushed items; Push now; the size-warning
-   threshold.
+   that probes the host (trust-on-first-use host-key confirmation) and checks
+   that the remote accepts pushes (a dry-run push); the number of unpushed
+   items; Push now; the size-warning threshold.
 
 No hardcoded user-facing strings in Compose; everything via `strings.xml`.
 
@@ -199,24 +229,32 @@ No hardcoded user-facing strings in Compose; everything via `strings.xml`.
 - A WorkManager one-shot `PushWorker` is enqueued after every commit and by
   Push now. It registers with `Constraints.NONE` (a WorkManager constraint
   defers silently) and checks connectivity itself.
-- Push. On rejection (non-fast-forward, because another producer pushed):
-  fetch, rebase, push again. Item directories are unique, so rebases never
-  conflict.
+- For every pending item, push `<commit sha>:refs/heads/inbox/<id>`. A ref
+  that already exists with the same sha (push succeeded, acknowledgement lost)
+  counts as success. Any other rejection is an error; there is no
+  fast-forward case because each item has its own branch.
+- After a successful push the item's objects are no longer needed on the
+  phone: the worker deletes `refs/pending/<id>` and prunes unreachable objects.
+  Growth is bounded by what has not been pushed yet.
 - Failure → a notification with the mapped error and a retry with exponential
   backoff; also retried on the next share. Success is silent. A low-priority
   "n items pending" notification is shown only while unpushed items exist.
 - Every JGit command gets `setTimeout()`. Cancellation via `runInterruptible`.
 
-### Clone strategy
+### Local repository
 
-`clone --depth 1`, single branch `main`, in `filesDir` — no storage permission.
-The phone only ever appends, so it needs the tip tree, not history.
+A bare JGit repository in `filesDir` — no storage permission, no working tree,
+no remote-tracking refs, no history. It contains exactly the objects of items
+not yet pushed, plus one local ref per pending item (`refs/pending/<id>`) so a
+crash between commit and push loses nothing. The remote's contents are never
+fetched. Writing an item is: insert file blobs while streaming from the content
+provider (computing `sha256` and `size` in the same pass), insert the
+`item.json` blob, build `files/` → `<id>/` → `<MM>/` → `<YYYY>/` → `items/` →
+root trees, build a commit with no parent, update `refs/pending/<id>`.
 
-**Open risk:** whether JGit's shallow clone stays small across many pushes is
-unproven. The spike measures it. Acceptance: after 50 pushes, `.git` is under
-twice the size of the pushed content. If that fails, `PushWorker` re-clones
-shallow after a clean push (the "disposable clone" cycle); the clone strategy is
-one function, so nothing else changes.
+**Open risk:** JGit `PushCommand` from a bare repository to a new ref over the
+Strohhalm SSH stack has never run on a device; `receive-pack` was never
+exercised in Strohhalm. That is the spike.
 
 ### Authentication
 
@@ -251,9 +289,10 @@ cannot use JDK EdEC keys (use the `eddsa` library; RSA for test fixtures);
 `JAVA_HOME` = Temurin 17 for Gradle 8.9; `versionName` lives only in
 `version.properties`.
 
-Must be new: `PushCommand`/`CommitCommand` use, a non-bare working tree, the
-share-target activity and stream copying, size warning, `PushWorker` (Strohhalm
-declares WorkManager but never wrote a worker), a new signing key `ablage` per
+Must be new: the object-layer item writer (`ObjectInserter`, `TreeFormatter`,
+`CommitBuilder`), `PushCommand` use, the share-target activity and stream
+copying, size warning, `PushWorker` (Strohhalm declares WorkManager but never
+wrote a worker), a new signing key `ablage` per
 `~/Projects/android-signing-backup/README.md`.
 
 ### Package layout
@@ -264,7 +303,7 @@ de.nereide.ablage
 ├── data/                     SettingsRepository (DataStore)
 ├── domain/
 │   ├── item/                 ItemId, FileNaming, ItemJson (writer), ItemWriter (pure, testable)
-│   ├── git/                  AblageRepo: clone / commit / push / fetch+rebase (only file importing JGit/MINA)
+│   ├── git/                  AblageRepo: write item objects / push pending / prune (only file importing JGit/MINA)
 │   ├── ssh/                  copied key store, host-key verifier, SshdEnvironment
 │   └── SyncError.kt
 ├── work/                     PushWorker, PushNotifier, NotificationIds
@@ -293,13 +332,13 @@ pure Rust, no `-sys` crates, external tools as subprocesses.
 
 | command | behaviour |
 | --- | --- |
-| `ablage pull` | `git pull --ff-only` in the repo |
+| `ablage pull` | `git pull --ff-only`; fetch `inbox/*`; cherry-pick every `inbox/<id>` whose item is not on `main`, in id order; push `main`; delete the integrated `inbox/*` branches on the remote. On a rejected push of `main` (another machine integrated concurrently): pull and retry once. Idempotent: re-running after a partial failure finishes the job |
 | `ablage ls [--after ID] [--json]` | ids in order, optionally as JSON lines of `item.json` |
 | `ablage show ID [--json]` | the item; prints `item.json` plus absolute file paths |
 | `ablage next CONSUMER [--json]` | first id greater than the cursor, or exit 1 with nothing printed when drained |
 | `ablage ack CONSUMER ID` | write cursor; refuses to move it backwards unless `--force` |
-| `ablage post [-c COMMENT] [-u URL] [-t TITLE] [--text TEXT] [FILE…] [--no-push]` | create an item exactly as the app would, commit, push |
-| `ablage doctor` | checks `git`, repo, remote reachability, cursor dir |
+| `ablage post [-c COMMENT] [-u URL] [-t TITLE] [--text TEXT] [FILE…] [--no-push]` | create an item exactly as the app would, commit on `main`, push |
+| `ablage doctor` | checks `git`, repo, remote reachability, cursor dir, leftover `inbox/*` branches |
 
 Exit codes: 0 ok, 1 drained / not found, 2 usage, 3 git failure. `--json`
 output is meant for agents and scripts; default output is human-readable.
@@ -328,7 +367,7 @@ done
 
 with `references/item-schema.md` (this spec's contract section), `references/
 consumers.md` (naming consumers; one cursor per purpose; never share a cursor),
-and `references/recovery.md` (push rejected, host key changed, stale clone).
+and `references/recovery.md` (push rejected, host key changed, stale `inbox/*` branches).
 
 The knowledge base's root `CLAUDE.md` gets one routing line pointing at this
 skill. Nothing else in the knowledge base changes; the Telegram bot stays.
@@ -338,31 +377,35 @@ skill. Nothing else in the knowledge base changes; the Telegram bot stays.
 | condition | app | CLI |
 | --- | --- | --- |
 | no network | commit succeeds, push deferred, "n pending" | `post` commits; push fails with exit 3 and says so; `--no-push` to be explicit |
-| push rejected | fetch + rebase + push; then notify | prints git's output, exit 3; user pulls |
+| push rejected | same sha already on remote → success; otherwise notify, retry with backoff | `pull`: re-pull and retry once, then exit 3 with git's output |
 | host key changed | push blocked, notification offers re-trust | n/a (system ssh) |
 | auth failure | notification linking to key setup | git's message, exit 3 |
 | invalid share (nothing to store) | refused with message | `post` with no inputs: exit 2 |
 | share > threshold | warning, Save allowed | `--warn-above` not needed; prints size |
-| clone missing / corrupt | setup screen offers re-clone | `doctor` reports; user re-clones |
+| local repo corrupt | app lists the lost pending ids in a notification and resets the repo; the source streams are gone, so they cannot be re-created | `doctor` reports; user re-clones |
 
 ## Testing
 
 - **App**: JVM unit tests for `ItemId`, `FileNaming`, `ItemJson` against the
-  shared fixtures; `AblageRepo` against a local bare repository via the
-  Strohhalm SSH harness with `git receive-pack`; `PushWorker` with a fake repo.
+  shared fixtures; `AblageRepo` writes an item into a temp bare repo and
+  `git ls-tree -r` / `git cat-file` confirm the tree and commit equal what
+  `ablage post` produces; push against an in-process SSH server running
+  `git receive-pack` (Strohhalm harness); `PushWorker` with a fake repo.
   Instrumented tests only for the Keystore path, as in Strohhalm.
-- **CLI**: integration tests that create a temp bare repo, `post`, clone
-  elsewhere, `ls`/`next`/`ack`; fixture tests for `item.json`.
+- **CLI**: integration tests that create a temp bare remote, `post`, clone
+  elsewhere, `ls`/`next`/`ack`; an `inbox/<id>` orphan commit pushed by a test
+  helper is integrated by `pull` and the branch deleted; fixture tests for
+  `item.json`.
 - **Contract**: the fixture directory is the single source of truth for both.
 
 ## Risks and order of work
 
 0. **Spike (gate for everything Android):**
-   a. JVM: JGit commit + push from a `depth=1` clone to an in-process SSH server
-      running `git receive-pack`.
-   b. Device: throwaway activity pushes to the real Forgejo over the copied SSH
-      stack.
-   c. Growth: 50 pushes of ~1 MB each; measure `.git`.
+   a. JVM: build an orphan commit with JGit's object layer in a bare repo and
+      push it to `refs/heads/inbox/<id>` on an in-process SSH server running
+      `git receive-pack`.
+   b. Device: throwaway activity does the same against the real Forgejo over
+      the copied SSH stack.
    If (a) or (b) fails: extend the Kotlin protocol stack with `receive-pack`,
    a pack writer and object hashing. No HTTP.
 1. Contract: fixtures, then the CLI (needs no phone).
@@ -378,6 +421,8 @@ Reopen only on explicit request.
 - SSH first, copying Strohhalm's key and host-key stack.
 - JSON, not YAML or Markdown frontmatter.
 - One directory per share; month shard; ids in UTC.
+- Phone pushes parentless commits to `inbox/<id>`; no checkout, no clone, no
+  fetch on the phone. The CLI integrates onto `main`.
 - Everything is shareable; size warning, no refusal, no downscaling.
 - Comment optional; items immutable; no phone-side browsing.
 - One remote per install; branch `main`.
