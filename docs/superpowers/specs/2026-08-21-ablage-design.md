@@ -12,6 +12,11 @@ pushed over SSH to a remote (Forgejo today; any SSH git remote tomorrow). On the
 computer that hosts the knowledge base, a Rust CLI pulls the repository and
 exposes the items as a queue that several consumers can drain independently.
 
+A *consumer* is any process that reads items — a knowledge-base ingest
+script, an agent, a backup job. Each consumer identifies itself by a name it
+chooses freely (`kb-ingest` is used as the example throughout) and keeps its
+own cursor, so two consumers never interfere.
+
 There is no server component of our own. The remote git repository *is* the
 server; TLS, authentication, token revocation, browsing, history and backup come
 from the forge for free.
@@ -22,7 +27,8 @@ from the forge for free.
   five seconds and works without network. The item is pushed automatically
   once the phone is online.
 - On the computer, `ablage pull && ablage next kb-ingest` yields the next item
-  that consumer has not processed; `ablage ack` advances only that consumer.
+  the consumer named `kb-ingest` has not processed; `ablage ack` advances only
+  that consumer's cursor.
 - A second consumer with its own name sees every item independently.
 - Every item produced by the app is byte-for-byte reproducible by
   `ablage post` and vice versa; both are validated against one fixture set.
