@@ -380,7 +380,23 @@ ablage: 20260822T082000Z-beef names
 ```
 01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg
 ```
-`long-name/expected/item.json`: as `multi-files` but with id `20260822T083000Z-0ff0`, `created_at` `2026-08-22T08:30:00Z`, source `ablage-android`. `long-name/expected/subject.txt`: `ablage: 20260822T083000Z-0ff0 ` followed by the first 60 characters of the file name, i.e. `01-` + 57 × `a`.
+`long-name/expected/item.json`
+```json
+{
+  "id": "20260822T083000Z-0ff0",
+  "created_at": "2026-08-22T08:30:00Z",
+  "source": "ablage-android",
+  "title": null,
+  "url": null,
+  "text": null,
+  "comment": null,
+  "tags": []
+}
+```
+`long-name/expected/subject.txt` — `ablage: 20260822T083000Z-0ff0 ` followed by the first 60 characters of the file name (`01-` + 57 × `a`):
+```
+ablage: 20260822T083000Z-0ff0 01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
 
 `empty-invalid/input.json`
 ```json
@@ -1478,7 +1494,7 @@ In `cli/src/cmd/mod.rs` add `pub mod ls; pub mod show;`. In `cli/src/main.rs` ad
         }
 ```
 
-with `use ablage::item::ItemId;` at the top of `main.rs`. Add `serde_json` is already a dependency; `FileEntry` needs `serde::Serialize` (derived above) and `ItemId`/`Item` already derive it.
+with `use ablage::item::ItemId;` at the top of `main.rs`. `serde_json` is already a dependency; `FileEntry` derives `serde::Serialize` above, and `ItemId`/`Item` already do.
 
 - [ ] **Step 4: Run tests, clippy, commit**
 
@@ -2447,7 +2463,7 @@ class OrphanCommitPushTest {
             files,
         )
         assertEquals(String(json), git("cat-file", "-p", "inbox/$id:items/2026/08/$id/item.json", cwd = remote) + "\n")
-        assertEquals("", git("log", "-1", "--format=%P", "inbox/$id", cwd = remote), "must be parentless")
+        assertEquals("must be parentless", "", git("log", "-1", "--format=%P", "inbox/$id", cwd = remote))
         assertEquals("ablage: $id hello", git("log", "-1", "--format=%s", "inbox/$id", cwd = remote))
         assertEquals(commit.name, git("rev-parse", "inbox/$id", cwd = remote))
         git("fsck", "--strict", cwd = remote)
@@ -2815,6 +2831,7 @@ import androidx.compose.ui.unit.dp
 import de.nereide.ablage.domain.git.InboxPusher
 import de.nereide.ablage.domain.git.LoggingHostKeys
 import de.nereide.ablage.domain.git.OrphanCommitWriter
+import de.nereide.ablage.domain.git.PushOutcome
 import de.nereide.ablage.domain.git.SshTransport
 import de.nereide.ablage.domain.ssh.EncryptedSshKeyStore
 import kotlinx.coroutines.Dispatchers
@@ -2839,7 +2856,7 @@ class MainActivity : ComponentActivity() {
                     var publicKey by remember { mutableStateOf("…") }
                     var remote by remember { mutableStateOf(prefs.getString("remote", "") ?: "") }
                     var status by remember { mutableStateOf(getString(R.string.spike_idle)) }
-                    scope.launch { publicKey = keys.publicKeyLine() }
+                    androidx.compose.runtime.LaunchedEffect(Unit) { publicKey = keys.publicKeyLine() }
 
                     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
                         Text(stringResource(R.string.spike_public_key))
@@ -2898,7 +2915,7 @@ class MainActivity : ComponentActivity() {
                 message = "ablage: $id spike push from ${android.os.Build.MODEL}",
             )
             val outcome = InboxPusher(gitDir).push(remote, id)
-            if (outcome is de.nereide.ablage.domain.git.PushOutcome.Pushed) writer.forget(id)
+            if (outcome is PushOutcome.Pushed) writer.forget(id)
             return "$outcome\nid=$id\nhost key: ${LoggingHostKeys.lastFingerprint}\npending: ${writer.pendingIds()}"
         }
     }
