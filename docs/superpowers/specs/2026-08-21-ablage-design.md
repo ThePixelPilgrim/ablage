@@ -47,7 +47,7 @@ interface between the three components.
 
 ```
 items/<YYYY>/<MM>/<id>/item.json
-items/<YYYY>/<MM>/<id>/files/<name>
+items/<YYYY>/<MM>/<id>/files/<NN>-<name>      (directory absent when no files)
 ```
 
 - `id` = `<UTC yyyyMMdd'T'HHmmss'Z'>-<4 lowercase hex chars, random>`, e.g.
@@ -95,9 +95,6 @@ computer writes to `main` directly — it has the repository.
   "url": "https://nolanlawson.com/2026/05/25/using-ai-to-write-better-code-more-slowly/",
   "text": "Using AI to write better code more slowly | Read the Tea Leaves\nhttps://nolanlawson.com/2026/05/25/using-ai-to-write-better-code-more-slowly/",
   "comment": "Worth cross-referencing with the slow-is-smooth note.",
-  "files": [
-    { "name": "IMG_2041.jpg", "original_name": null, "mime": "image/jpeg", "size": 2310044, "sha256": "a1…" }
-  ],
   "tags": []
 }
 ```
@@ -111,12 +108,6 @@ computer writes to `main` directly — it has the repository.
 | `url` | first `http(s)://` URL found in `text`, or `--url`, else `null` |
 | `text` | the shared text verbatim, else `null` |
 | `comment` | the user's comment, else `null` |
-| `files` | array in share order; empty array when none |
-| `files[].name` | the on-disk name under `files/` — consumers never reconstruct collision handling |
-| `files[].original_name` | the display name as received when it differs from `name`, else `null` |
-| `files[].mime` | as reported by the provider, else `application/octet-stream` |
-| `files[].size` | bytes |
-| `files[].sha256` | lowercase hex |
 | `tags` | always `[]` in v1; reserved for consumers' conventions |
 
 Rules:
@@ -124,11 +115,15 @@ Rules:
 - Absent values are `null`, never omitted, so `jq` filters stay simple.
 - Keys are written in the order above; two-space indentation; UTF-8; trailing
   newline. This makes the app and the CLI output byte-identical.
-- An item with `text`, `url`, `comment` all `null` and `files` empty is invalid.
-  Producers refuse to create it.
+- `item.json` carries no file manifest. The `files/` directory is the
+  manifest: order, name and type are in the filenames, size and content hash
+  come from git (`git ls-tree -l`). A second copy would have to be kept in
+  sync on every `git rm`, for no information gain.
+- An item with `text`, `url`, `comment` all `null` and no `files/` directory is
+  invalid. Producers refuse to create it.
 - Field names follow the W3C Web Share Target vocabulary (`title`, `text`,
-  `url`, `files`), which maps one-to-one onto Android's
-  `EXTRA_SUBJECT`/`EXTRA_TEXT`/`EXTRA_STREAM`.
+  `url`), which maps one-to-one onto Android's `EXTRA_SUBJECT`/`EXTRA_TEXT`;
+  `EXTRA_STREAM` maps onto `files/`.
 
 JSON was chosen over YAML/Markdown-with-frontmatter because it has the broadest
 tooling with the fewest dependencies: `org.json` ships in Android, `jq` is
@@ -137,14 +132,18 @@ indentation slip.
 
 ### File names
 
-1. Take the provider's display name. If there is none (common for
-   `content://…/media/1234`), use `file-<n>.<ext>` with `n` = 1-based position
-   and `ext` derived from the MIME type (`bin` if unknown).
-2. Replace every character outside `[A-Za-z0-9._-]` with `_`; strip leading
-   dots; cap at 100 characters (keeping the extension).
-3. On collision within the item, append `-1`, `-2`, … before the extension.
-4. Record the result as `name`; record the provider's display name as
-   `original_name` if it differs.
+`files/<NN>-<name>`, e.g. `files/01-IMG_2041.jpg`, `files/02-IMG_2042.jpg`.
+
+1. `NN` is the 1-based position in share order, two digits (three from the
+   100th file on). Sorting `files/` by name is share order; the prefix also
+   makes collisions impossible.
+2. `name` is the provider's display name, with every character outside
+   `[A-Za-z0-9._-]` replaced by `_`, leading dots stripped, capped at 100
+   characters keeping the extension.
+3. If the provider gives no display name (common for `content://…/media/1234`),
+   `name` is `file.<ext>` with `ext` derived from the MIME type (`bin` if
+   unknown). If it gives a name without an extension but a known MIME type,
+   the extension is appended. The type therefore always survives in the name.
 
 ## Architecture
 
@@ -248,8 +247,7 @@ no remote-tracking refs, no history. It contains exactly the objects of items
 not yet pushed, plus one local ref per pending item (`refs/pending/<id>`) so a
 crash between commit and push loses nothing. The remote's contents are never
 fetched. Writing an item is: insert file blobs while streaming from the content
-provider (computing `sha256` and `size` in the same pass), insert the
-`item.json` blob, build `files/` → `<id>/` → `<MM>/` → `<YYYY>/` → `items/` →
+provider, insert the `item.json` blob, build `files/` → `<id>/` → `<MM>/` → `<YYYY>/` → `items/` →
 root trees, build a commit with no parent, update `refs/pending/<id>`.
 
 **Open risk:** JGit `PushCommand` from a bare repository to a new ref over the
@@ -334,7 +332,7 @@ pure Rust, no `-sys` crates, external tools as subprocesses.
 | --- | --- |
 | `ablage pull` | `git pull --ff-only`; fetch `inbox/*`; cherry-pick every `inbox/<id>` whose item is not on `main`, in id order; push `main`; delete the integrated `inbox/*` branches on the remote. On a rejected push of `main` (another machine integrated concurrently): pull and retry once. Idempotent: re-running after a partial failure finishes the job |
 | `ablage ls [--after ID] [--json]` | ids in order, optionally as JSON lines of `item.json` |
-| `ablage show ID [--json]` | the item; prints `item.json` plus absolute file paths |
+| `ablage show ID [--json]` | the item; `item.json` plus, per file, its absolute path, size and git blob id (from `git ls-tree -l`), computed on the fly |
 | `ablage next CONSUMER [--json]` | first id greater than the cursor, or exit 1 with nothing printed when drained |
 | `ablage ack CONSUMER ID` | write cursor; refuses to move it backwards unless `--force` |
 | `ablage post [-c COMMENT] [-u URL] [-t TITLE] [--text TEXT] [FILE…] [--no-push]` | create an item exactly as the app would, commit on `main`, push |
