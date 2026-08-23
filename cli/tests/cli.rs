@@ -154,3 +154,58 @@ fn ack_of_unknown_item_exits_1_and_bad_consumer_name_exits_2() {
     assert_eq!(sb.run(&["ack", "kb-ingest", "20260101T000000Z-0000"]).status.code(), Some(1));
     assert_eq!(sb.run(&["next", "../etc"]).status.code(), Some(2));
 }
+
+#[test]
+fn pull_integrates_inbox_branches_in_id_order_and_deletes_them() {
+    let sb = Sandbox::new("pull");
+    sb.push_orphan("20260822T100000Z-bbbb", "second", &[("01-b.txt", b"b")]);
+    sb.push_orphan("20260822T090000Z-aaaa", "first", &[]);
+    assert_eq!(sb.remote_branches().len(), 3);
+
+    let out = sb.ok(&["pull"]);
+    assert_eq!(out, "integrated 20260822T090000Z-aaaa\nintegrated 20260822T100000Z-bbbb\n");
+
+    assert_eq!(sb.remote_branches(), vec!["main".to_string()]);
+    assert_eq!(sb.ok(&["ls"]), "20260822T090000Z-aaaa\n20260822T100000Z-bbbb\n");
+
+    // Linear history, one commit per item, messages preserved, pushed to the remote.
+    let log = sb.git_remote(&["log", "--format=%s", "main"]);
+    assert_eq!(log, "ablage: 20260822T100000Z-bbbb second\nablage: 20260822T090000Z-aaaa first\ninit");
+    assert_eq!(sb.git_remote(&["rev-list", "--count", "--merges", "main"]), "0");
+
+    // Idempotent.
+    assert_eq!(sb.ok(&["pull"]), "up to date\n");
+}
+
+#[test]
+fn pull_survives_a_concurrent_integration_from_another_machine() {
+    let sb = Sandbox::new("pull-race");
+    sb.push_orphan("20260822T110000Z-cccc", "c", &[]);
+    // Another machine integrates the same branch first but does not delete it.
+    let other = sb.fresh_clone("other");
+    let git_other = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&other)
+            .env("GIT_AUTHOR_NAME", "O").env("GIT_AUTHOR_EMAIL", "o@x")
+            .env("GIT_COMMITTER_NAME", "O").env("GIT_COMMITTER_EMAIL", "o@x")
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git_other(&["fetch", "-q", "origin", "+refs/heads/inbox/*:refs/remotes/origin/inbox/*"]);
+    git_other(&["cherry-pick", "origin/inbox/20260822T110000Z-cccc"]);
+    git_other(&["push", "-q", "origin", "main"]);
+
+    // Our clone is now behind, and the branch still exists: pull must end with one commit for the item.
+    assert_eq!(sb.ok(&["pull"]), "integrated 20260822T110000Z-cccc\n");
+    assert_eq!(sb.remote_branches(), vec!["main".to_string()]);
+    assert_eq!(sb.git_remote(&["rev-list", "--count", "main"]), "2");
+}
+
+#[test]
+fn pull_ignores_inbox_refs_that_are_not_item_ids() {
+    let sb = Sandbox::new("pull-junk");
+    sb.git_clone(&["push", "-q", "origin", "main:refs/heads/inbox/not-an-id"]);
+    let out = sb.run(&["pull"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not-an-id"));
+    assert!(sb.remote_branches().contains(&"inbox/not-an-id".to_string()), "junk is left alone");
+}

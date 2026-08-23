@@ -80,3 +80,36 @@ impl Sandbox {
         dir
     }
 }
+
+impl Sandbox {
+    /// What the phone does: a parentless commit containing only this item, pushed to inbox/<id>.
+    pub fn push_orphan(&self, id: &str, comment: &str, files: &[(&str, &[u8])]) {
+        let phone = self.tmp.join(format!("phone-{id}"));
+        git(&self.tmp, &["clone", "-q", self.remote.to_str().unwrap(), phone.to_str().unwrap()]);
+        git(&phone, &["checkout", "-q", "--orphan", "tmp"]);
+        let _ = Command::new("git").args(["rm", "-rfq", "."]).current_dir(&phone).output();
+        let dir = phone.join("items").join(&id[..4]).join(&id[4..6]).join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("item.json"),
+            format!("{{\n  \"id\": \"{id}\",\n  \"created_at\": \"2026-08-22T00:00:00Z\",\n  \"source\": \"ablage-android\",\n  \"title\": null,\n  \"url\": null,\n  \"text\": null,\n  \"comment\": \"{comment}\",\n  \"tags\": []\n}}\n"),
+        )
+        .unwrap();
+        if !files.is_empty() {
+            fs::create_dir(dir.join("files")).unwrap();
+            for (name, bytes) in files {
+                fs::write(dir.join("files").join(name), bytes).unwrap();
+            }
+        }
+        git(&phone, &["add", "."]);
+        git(&phone, &["commit", "-q", "-m", &format!("ablage: {id} {comment}")]);
+        git(&phone, &["push", "-q", "origin", &format!("HEAD:refs/heads/inbox/{id}")]);
+    }
+
+    pub fn remote_branches(&self) -> Vec<String> {
+        self.git_remote(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}

@@ -37,6 +37,8 @@ enum Command {
         /// Files to attach, in order
         files: Vec<PathBuf>,
     },
+    /// Pull main, integrate inbox/<id> branches onto main, push, delete them
+    Pull,
     /// List item ids in arrival order
     Ls {
         /// Only ids greater than this one
@@ -77,6 +79,7 @@ fn run(cli: Cli) -> CmdResult {
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },
         ),
+        Command::Pull => cmd::pull::run(&repo),
         Command::Ls { after, json } => {
             let after = after.map(|a| ItemId::parse(&a).map_err(|e| Failure::usage(e.to_string()))).transpose()?;
             cmd::ls::run(&repo, after, json)
