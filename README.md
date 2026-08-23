@@ -6,5 +6,16 @@ its own — the git remote is the server.
 
 ## Status
 
-Spec approved; implementation follows
+Spec approved; the Rust CLI and the JVM (in-process SSH) spike are implemented.
+The device spike — pushing an orphan commit from a phone to the real Forgejo —
+is pending. Implementation follows
 [`docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md`](docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md).
+
+## Deployment
+
+- Source: [`ThePixelPilgrim/ablage`](https://github.com/ThePixelPilgrim/ablage) on GitHub.
+- Data repo (the server): `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git` (Forgejo).
+- CLI: `cd cli && cargo build`, binary at `cli/target/debug/ablage`. Default
+  repo dir is `~/ablage` (clone the data repo there), overridable with `$ABLAGE_DIR`.
+- App (testing): installed on the phone via Obtainium, pointed at GitHub
+  prereleases for this repo with "include prereleases" enabled.

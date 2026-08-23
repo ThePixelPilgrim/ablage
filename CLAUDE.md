@@ -18,6 +18,9 @@ the `ablage` CLI. The git remote is the server. Three components:
 | ask why something is designed this way | `docs/superpowers/specs/2026-08-21-ablage-design.md` — "Settled decisions" and the rejected alternatives |
 | touch SSH, keys, JGit or MINA | `android/app/src/main/java/de/nereide/ablage/domain/git/` and `~/Projects/strohhalm/CLAUDE.md` "Environment gotchas" |
 
+The real data repo is `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git`;
+the CLI expects it checked out at `~/ablage` (override with `$ABLAGE_DIR`).
+
 ## Non-negotiable constraints
 
 - Contract: `items/<YYYY>/<MM>/<id>/item.json`, `files/<NN>-<name>`, keys in order
