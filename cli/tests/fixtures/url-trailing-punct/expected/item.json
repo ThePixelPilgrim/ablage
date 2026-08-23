@@ -1,0 +1,10 @@
+{
+  "id": "20260822T080000Z-0001",
+  "created_at": "2026-08-22T08:00:00Z",
+  "source": "ablage-android",
+  "title": null,
+  "url": "https://example.com/a/b?q=1",
+  "text": "see (https://example.com/a/b?q=1). then http://second.example/ too",
+  "comment": "a comment\nwith a second line that is long enough to be cut off at sixty characters",
+  "tags": []
+}
