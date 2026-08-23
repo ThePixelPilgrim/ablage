@@ -16,6 +16,8 @@ the `ablage` CLI. The git remote is the server. Three components:
 | change the item layout or `item.json` | spec §"Repository layout (the contract)" and `cli/tests/fixtures/` — fixtures change first |
 | implement a numbered task | the plan in `docs/superpowers/plans/` — that task only |
 | ask why something is designed this way | `docs/superpowers/specs/2026-08-21-ablage-design.md` — "Settled decisions" and the rejected alternatives |
+| build or change the Android app | spec `docs/superpowers/specs/2026-08-23-ablage-app-design.md` — it wins over the main spec's "Android app" section |
+| want to add a user-facing option that was postponed | `docs/future-additions.md` |
 | touch SSH, keys, JGit or MINA | `android/app/src/main/java/de/nereide/ablage/domain/git/` and `~/Projects/strohhalm/CLAUDE.md` "Environment gotchas" |
 
 The real data repo is `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git`;

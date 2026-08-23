@@ -11,6 +11,10 @@ The device spike â€” pushing an orphan commit from a phone to the real Forgejo â
 has passed (2026-08-23). Next is the Android app: Share and Setup screens, push
 worker. Implementation follows
 [`docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md`](docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md).
+The app's design is
+[`docs/superpowers/specs/2026-08-23-ablage-app-design.md`](docs/superpowers/specs/2026-08-23-ablage-app-design.md);
+user-facing options considered but postponed are in
+[`docs/future-additions.md`](docs/future-additions.md).
 
 ## Deployment
 
