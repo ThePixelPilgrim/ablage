@@ -1,0 +1,19 @@
+# Rust
+cli/target/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+android/.kotlin/
+*.iml
+.idea/
+
+# Signing secrets (never commit)
+keystore.properties
+*.jks
+*.keystore
+
+# Live tests name a real remote and a real key; never committed
+android/app/src/test/java/**/Live*Test.kt

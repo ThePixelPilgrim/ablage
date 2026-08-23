@@ -6,6 +6,5 @@ its own — the git remote is the server.
 
 ## Status
 
-Design phase. See
-[`docs/superpowers/specs/2026-08-21-ablage-design.md`](docs/superpowers/specs/2026-08-21-ablage-design.md).
-The spike in its "Risks and order of work" section gates all Android work.
+Spec approved; implementation follows
+[`docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md`](docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md).
