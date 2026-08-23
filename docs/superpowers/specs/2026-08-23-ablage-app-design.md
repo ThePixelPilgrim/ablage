@@ -77,6 +77,15 @@ so the ongoing indicator never makes a sound.
 
 ### Setup / status screen
 
+- **queue status card**, always visible, the first element on the screen,
+  above the explanation block: a large count — "n items waiting to be pushed"
+  or, when zero, "Everything is pushed" — the time of the last successful push
+  ("last push: 2 min ago" / "never"), the current state (idle / pushing… with
+  the item being pushed / waiting for network / blocked: &lt;reason, e.g. set
+  up the remote, host key changed&gt;), and the **Push now** button on the
+  card itself, enabled only when the count is greater than zero and nothing is
+  already pushing. The user must be able to open the app and see at a glance
+  that nothing is lost — trust comes from the count, not from notifications.
 - explanation block (as above)
 - remote URL field
 - the device's public key with a **Copy** button and a link to the forge's SSH
@@ -85,8 +94,12 @@ so the ongoing indicator never makes a sound.
 - **Verify**: connect → trust-on-first-use host-key confirmation dialog showing
   the fingerprint → a dry-run push to check the remote accepts pushes
 - status line: *unverified* / *verified on &lt;date&gt;* / *host key changed!*
-- pending count and **Push now**
 - size-warning threshold, default 25 MB
+
+The count is live: `SetupViewModel` reads `OrphanCommitWriter.pendingIds()` and
+observes `PushWorker`'s state via WorkManager's
+`getWorkInfosForUniqueWorkLiveData`/Flow, so the card updates while the screen
+is open, and re-reads on resume.
 
 A changed host key blocks pushing; the failure notification offers re-trust,
 which opens Setup at the confirmation dialog.
@@ -130,20 +143,20 @@ unchanged.
 
 | component | responsibility |
 | --- | --- |
-| `data/SettingsRepository` | DataStore: `remoteUrl`, `sizeWarnBytes`, `pinnedHostKey`, `verifiedAt`. Exposes a `Flow<Settings>` and suspend setters |
+| `data/SettingsRepository` | DataStore: `remoteUrl`, `sizeWarnBytes`, `pinnedHostKey`, `verifiedAt`, `lastPushAt` (epoch millis, nullable). Exposes a `Flow<Settings>` and suspend setters |
 | `domain/item/ItemJson` | serialise `item.json` — key order, two-space indent, UTF-8, trailing newline, `null` never omitted |
 | `domain/item/FileNaming` | `files/<NN>-<name>` from display name and MIME type, per the contract's rules |
 | `domain/item/ItemId` | `<UTC stamp>-<4 hex>`, and the commit subject's `comment → url → first file name` precedence |
 | `domain/SyncError` | sealed hierarchy of failure causes; **produced only inside `domain/git`**, never carrying a library exception |
 | `ui/common/SyncErrorText` | maps `SyncError` to a string resource; the only place error text exists |
-| `work/PushWorker` | for each pending id: push, notify, prune. Idempotent |
+| `work/PushWorker` | for each pending id: push, notify, prune. Idempotent. Writes `lastPushAt` to `SettingsRepository` after each successful push |
 | `work/PushNotifier` | builds the four notification kinds and the group summary; owns the channels |
 | `work/NotificationIds` | stable ids, one per item derived from the item id, plus the fixed summary/pending/setup ids |
 | `ui/share/ShareActivity` | parses `ACTION_SEND` / `ACTION_SEND_MULTIPLE` for `*/*`, hosts `ShareScreen` in the dialog theme |
 | `ui/share/ShareScreen` | container wrapper + a container-agnostic content composable |
 | `ui/share/ShareViewModel`, `ShareState` | `Editing` / `Saving` / `Saved` / `Nothing to store`; performs the save off the main thread |
 | `ui/setup/MainActivity` | launcher, hosts `SetupScreen` |
-| `ui/setup/SetupScreen`, `SetupViewModel`, `SetupState` | settings, key, Verify, status, pending count, Push now |
+| `ui/setup/SetupScreen`, `SetupViewModel`, `SetupState` | settings, key, Verify, status; `SetupState` carries `pendingCount`, `lastPushAt`, `pushState` for the queue status card, plus Push now |
 | `AppContainer` | manual DI: settings, key store, `OrphanCommitWriter`, `InboxPusher`, notifier, view-model factories |
 
 `ItemJson` and `FileNaming` are genuinely new: `OrphanCommitWriter` takes a map
@@ -204,6 +217,8 @@ JVM unit tests only; the tested surface is deliberately Android-free.
   unconfigured, host-key-changed — each asserting the notifications raised and
   whether `forget` was called.
 - `ShareViewModel` and `SetupViewModel` state transitions with fakes.
+- `SetupViewModel` shows the pending count from a fake `OrphanCommitWriter` and
+  updates it when the fake's pending set changes.
 
 No instrumented UI tests. Instrumented tests stay limited to the Keystore path,
 as in Strohhalm. Every release gets one manual device check: share a link, share
