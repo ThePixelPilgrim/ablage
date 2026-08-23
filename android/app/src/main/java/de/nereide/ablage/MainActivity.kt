@@ -50,7 +50,10 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     val scope = rememberCoroutineScope()
                     var publicKey by remember { mutableStateOf("…") }
-                    var remote by remember { mutableStateOf(prefs.getString("remote", "") ?: "") }
+                    val defaultRemote = getString(R.string.spike_default_remote)
+                    var remote by remember {
+                        mutableStateOf(prefs.getString("remote", defaultRemote) ?: defaultRemote)
+                    }
                     var status by remember { mutableStateOf(getString(R.string.spike_idle)) }
                     androidx.compose.runtime.LaunchedEffect(Unit) { publicKey = keys.publicKeyLine() }
 

@@ -4,7 +4,8 @@
     <string name="main_placeholder">Ablage — nothing to see yet</string>
     <string name="spike_public_key">This device\'s public key (add it to Forgejo → Settings → SSH Keys):</string>
     <string name="spike_copy_key">Copy key</string>
-    <string name="spike_remote_label">Remote URL (ssh://git@host/user/ablage.git)</string>
+    <string name="spike_remote_label">Remote URL (ssh://git@host/user/repo.git)</string>
+    <string name="spike_default_remote">ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git</string>
     <string name="spike_push">Push a test item</string>
     <string name="spike_idle">Idle</string>
 </resources>
