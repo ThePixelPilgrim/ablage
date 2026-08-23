@@ -285,6 +285,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import kotlin.random.Random
 
 /**
@@ -313,8 +314,16 @@ value class ItemId(val value: String) {
         private val STAMP: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
 
+        /**
+         * `Locale.ROOT`, never the device's: Kotlin's `String.format` extension
+         * formats with `Locale.getDefault()`, and a locale whose numbering system
+         * is not ASCII (`ar-EG`, `fa-IR`, `bn-IN`) would put Arabic-Indic digits
+         * into the hex suffix. That breaks [parse], the `items/<YYYY>/<MM>/` shard
+         * and byte-identity with the CLI — and no JVM test would catch it,
+         * because those run under the developer's locale.
+         */
         fun generate(now: Instant, random: Random = Random.Default): ItemId =
-            ItemId("%s-%04x".format(STAMP.format(now), random.nextInt(0x1_0000)))
+            ItemId(String.format(Locale.ROOT, "%s-%04x", STAMP.format(now), random.nextInt(0x1_0000)))
 
         /** Null rather than an exception: a malformed id is data, not a programming error. */
         fun parse(s: String): ItemId? {
@@ -405,6 +414,8 @@ data class Item(
 // android/app/src/main/java/de/nereide/ablage/domain/item/ItemJson.kt
 package de.nereide.ablage.domain.item
 
+import java.util.Locale
+
 /**
  * The exact bytes of `item.json`: the key order below *is* the contract, two-space
  * indent, `null` never omitted, one trailing newline.
@@ -448,7 +459,10 @@ object ItemJson {
                 c == '\t' -> append("\\t")
                 c.code == 0x08 -> append("\\b")
                 c.code == 0x0C -> append("\\f")
-                c < ' ' -> append("\\u%04x".format(c.code))
+                // Locale.ROOT: these four hex digits are contract bytes, and
+                // Kotlin's String.format extension would otherwise use the
+                // device's locale and its numbering system.
+                c < ' ' -> append(String.format(Locale.ROOT, "\\u%04x", c.code))
                 else -> append(c)
             }
         }
@@ -462,6 +476,8 @@ object ItemJson {
 ```kotlin
 // android/app/src/main/java/de/nereide/ablage/domain/item/FileNaming.kt
 package de.nereide.ablage.domain.item
+
+import java.util.Locale
 
 /**
  * `files/<NN>-<name>`. A transliteration of `cli/src/naming.rs`; the two must not
@@ -478,7 +494,11 @@ object FileNaming {
      */
     fun fileName(position: Int, total: Int, displayName: String?, mime: String?): String {
         val width = if (total >= 100) 3 else 2
-        return "%0${width}d-%s".format(position, baseName(displayName, mime))
+        // Locale.ROOT: the prefix is contract bytes. Kotlin's String.format
+        // extension uses Locale.getDefault(), which on `ar-EG`, `fa-IR` or
+        // `bn-IN` renders `%d` with non-ASCII digits — a path the CLI would never
+        // produce and `git ls-tree` would never match.
+        return String.format(Locale.ROOT, "%0${width}d-%s", position, baseName(displayName, mime))
     }
 
     private fun baseName(displayName: String?, mime: String?): String {
@@ -1054,10 +1074,26 @@ class ItemCommitTest {
             )
             writer.forget(id)
             assertTrue(writer.pendingIds().isEmpty())
+            // JGit's GC keeps every object whose mtime is not *strictly* before the
+            // expire instant, and `Date()` has millisecond resolution: objects
+            // written microseconds ago survive a prune that runs in the same
+            // millisecond, so asserting straight after the write would be a race.
+            // On the phone the objects are minutes old by the time a push
+            // succeeds; here they are back-dated so the test asserts the
+            // behaviour and not the clock.
+            backDateObjects(gitDir)
             writer.prune()
         }
         val loose = git("count-objects", "-v", cwd = gitDir)
-        assertTrue("nothing should remain reachable or loose:\n$loose", loose.contains("count: 0"))
+        assertTrue("nothing should remain loose:\n$loose", loose.contains("count: 0"))
+    }
+
+    /** Every loose object file an hour into the past, so any expire instant is after it. */
+    private fun backDateObjects(gitDir: File) {
+        val anHourAgo = System.currentTimeMillis() - 3_600_000
+        File(gitDir, "objects").walkBottomUp()
+            .filter { it.isFile }
+            .forEach { assertTrue("could not back-date $it", it.setLastModified(anHourAgo)) }
     }
 }
 ```
@@ -1193,12 +1229,19 @@ class OrphanCommitWriter(
      * them would make the app's storage grow with every share forever.
      */
     override fun prune() {
-        val now = Date()
-        Git(repo).gc().setExpire(now).setPackExpire(now).call()
+        // setExpire only. JGit 6.10.1's public GarbageCollectCommand offers
+        // setProgressMonitor, setExpire, setAggressive, setPackKeptObjects,
+        // setPreserveOldPacks, setPrunePreserved and call() — there is no
+        // setPackExpire; that setter lives on the internal
+        // org.eclipse.jgit.internal.storage.file.GC and calling it here would not
+        // compile. Loose objects are all this repository ever accumulates (one
+        // insert per share, never a fetch), so the loose expire is the one that
+        // matters.
+        Git(repo).gc().setExpire(Date()).call()
     }
 ```
 
-Change `override fun close() = repo.close()` (add `override`, the body is unchanged).
+`close()` needs no edit: `OrphanCommitWriter.kt:70` already reads `override fun close() = repo.close()`, and `PendingItems` extends `AutoCloseable`, so the same declaration keeps overriding the same method.
 
 - [ ] **Step 5: Fix the spike screen's call site**
 
@@ -1219,6 +1262,8 @@ The spike `MainActivity` is deleted in Task 9, but it must keep compiling until 
             )
 ```
 and add `import de.nereide.ablage.domain.git.StreamSource`. The `author` argument is gone — the default carries it.
+
+Also delete the now-unused `import org.eclipse.jgit.lib.PersonIdent` (`MainActivity.kt:36`); it was only there for that argument. A JGit import in `src/main` outside `domain/git/` breaks this plan's Global Constraints, and Task 9's greps do not look for it.
 
 - [ ] **Step 6: Fix the spike's push test**
 
@@ -1287,8 +1332,8 @@ Settings are DataStore preferences, adapted from `~/Projects/strohhalm/app/src/m
 **Interfaces:**
 - Consumes: `PendingItems`, `OrphanCommitWriter` (Task 3); `de.nereide.ablage.domain.ssh.SshKeyStore`, `EncryptedSshKeyStore` (already in the tree).
 - Produces:
-  - `de.nereide.ablage.data.Settings(remoteUrl: String?, sizeWarnBytes: Long, pinnedHostKey: String?, verifiedAt: Long?, lastPushAt: Long?)` with `val isConfigured: Boolean` (`remoteUrl != null && pinnedHostKey != null`).
-  - `de.nereide.ablage.data.SettingsRepository(dataStore: DataStore<Preferences>)` — `val settings: Flow<Settings>`, `suspend fun current(): Settings`, `suspend fun setRemoteUrl(url: String?)`, `suspend fun setSizeWarnBytes(bytes: Long)`, `suspend fun pinHostKey(fingerprint: String)`, `suspend fun clearHostKey()`, `suspend fun setVerifiedAt(epochMillis: Long)`, `suspend fun setLastPushAt(epochMillis: Long)`; `SettingsRepository.DEFAULT_SIZE_WARN_BYTES: Long`.
+  - `de.nereide.ablage.data.Settings(remoteUrl: String?, sizeWarnBytes: Long, pinnedHostKey: String?, verifiedAt: Long?, lastPushAt: Long?, lostIds: Set<String> = emptySet())` with `val isConfigured: Boolean` (`remoteUrl != null && pinnedHostKey != null`).
+  - `de.nereide.ablage.data.SettingsRepository(dataStore: DataStore<Preferences>)` — `val settings: Flow<Settings>`, `suspend fun current(): Settings`, `suspend fun setRemoteUrl(url: String?)`, `suspend fun setSizeWarnBytes(bytes: Long)`, `suspend fun pinHostKey(fingerprint: String)`, `suspend fun clearHostKey()`, `suspend fun setVerifiedAt(epochMillis: Long)`, `suspend fun setLastPushAt(epochMillis: Long)`, `suspend fun recordLoss(ids: Collection<String>)`, `suspend fun clearLoss()`; `SettingsRepository.DEFAULT_SIZE_WARN_BYTES: Long`.
   - `de.nereide.ablage.AppContainer` — `val settings: SettingsRepository`, `val keys: SshKeyStore`, `val gitDir: File`, `val applicationScope: CoroutineScope`, `fun openPendingItems(): PendingItems`; `DefaultAppContainer(context: Context)`.
   - `de.nereide.ablage.AblageApp.container: AppContainer`.
   - `de.nereide.ablage.ui.common.appContainer(): AppContainer` as a `CreationExtras` extension.
@@ -1397,6 +1442,23 @@ class SettingsRepositoryTest {
         settings.setRemoteUrl("   ")
         assertNull(settings.current().remoteUrl)
     }
+
+    @Test
+    fun `a loss is remembered until it is dismissed`() = runTest {
+        assertEquals(emptySet<String>(), settings.current().lostIds)
+
+        settings.recordLoss(listOf("20260822T080000Z-0001"))
+        settings.recordLoss(listOf("20260822T090000Z-0002", "20260822T080000Z-0001"))
+
+        assertEquals(
+            setOf("20260822T080000Z-0001", "20260822T090000Z-0002"),
+            settings.current().lostIds,
+        )
+
+        settings.clearLoss()
+
+        assertEquals(emptySet<String>(), settings.current().lostIds)
+    }
 }
 ```
 
@@ -1419,6 +1481,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -1436,6 +1499,8 @@ data class Settings(
     val pinnedHostKey: String?,
     val verifiedAt: Long?,
     val lastPushAt: Long?,
+    /** Items whose objects were lost when a corrupt store had to be reset. */
+    val lostIds: Set<String> = emptySet(),
 ) {
     val isConfigured: Boolean get() = remoteUrl != null && pinnedHostKey != null
 }
@@ -1450,6 +1515,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             pinnedHostKey = prefs[KEY_PINNED_HOST_KEY],
             verifiedAt = prefs[KEY_VERIFIED_AT],
             lastPushAt = prefs[KEY_LAST_PUSH_AT],
+            lostIds = prefs[KEY_LOST_IDS].orEmpty(),
         )
     }
 
@@ -1490,6 +1556,21 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { prefs -> prefs[KEY_LAST_PUSH_AT] = epochMillis }
     }
 
+    /**
+     * Remembers items whose objects were lost when an unreadable store had to be
+     * reset. Kept until the user dismisses it on Setup: a loss nobody was shown
+     * is a loss the app hid, and these items cannot be re-created — the source
+     * streams belonged to the sharing app and are long gone.
+     */
+    suspend fun recordLoss(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        dataStore.edit { prefs -> prefs[KEY_LOST_IDS] = prefs[KEY_LOST_IDS].orEmpty() + ids }
+    }
+
+    suspend fun clearLoss() {
+        dataStore.edit { prefs -> prefs.remove(KEY_LOST_IDS) }
+    }
+
     companion object {
         /** 25 MB, as the spec's default warning threshold. */
         const val DEFAULT_SIZE_WARN_BYTES: Long = 25L * 1024 * 1024
@@ -1499,6 +1580,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_PINNED_HOST_KEY = stringPreferencesKey("pinned_host_key")
         private val KEY_VERIFIED_AT = longPreferencesKey("verified_at")
         private val KEY_LAST_PUSH_AT = longPreferencesKey("last_push_at")
+        private val KEY_LOST_IDS = stringSetPreferencesKey("lost_ids")
     }
 }
 ```
@@ -1511,7 +1593,7 @@ cd ~/Projects/ablage/android && ./gradlew :app:testDebugUnitTest --rerun 2>&1 | 
 grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.data.SettingsRepositoryTest.xml
 ```
-Expected: `tests="5" skipped="0" failures="0" errors="0"`.
+Expected: `tests="6" skipped="0" failures="0" errors="0"`.
 
 - [ ] **Step 5: Write the container**
 
@@ -1813,8 +1895,15 @@ class RemoteProbeTest {
     fun `probing leaves no ref behind that could be mistaken for a pending item`() {
         RemoteProbe(gitDir).probe(server.url(remote), pinned = null)
         OrphanCommitWriter(gitDir).use { writer -> assertTrue(writer.pendingIds().isEmpty()) }
-        val heads = ProcessBuilder("git", "ls-remote", "--heads", server.url(remote))
-            .redirectErrorStream(true).start().inputStream.bufferedReader().readText()
+        // Read the bare remote directly — it is a directory in this process's
+        // temp folder. `git ls-remote ssh://git@127.0.0.1:<port>/…` would run the
+        // *system* OpenSSH client against the in-process MINA server, whose
+        // freshly generated host key it has never seen: it fails with "Host key
+        // verification failed." and, with stderr merged in, that text alone would
+        // fail the assertion whatever the dry run did.
+        val heads = ProcessBuilder(
+            "git", "--git-dir=" + remote.absolutePath, "for-each-ref", "--format=%(refname)", "refs/heads",
+        ).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
         assertTrue("the dry run must not create a branch:\n$heads", heads.isBlank())
     }
 }
@@ -2574,16 +2663,17 @@ git commit -m "feat(android): PushCycle — push, notify, forget, prune, with no
 The four notification kinds from the spec, in one group with a summary and two channels; the WorkManager wrapper around `PushCycle`; and the mapping from a `WorkInfo` to the `PushRunState` the queue card shows. `PushNotifier` and `PushWorker` are Android glue and are exercised by the manual device check in Task 10 — the decisions they used to contain are in `PushCycle` (Task 6) and in the pure `pushRunState` mapping, both of which are unit-tested here and there.
 
 **Files:**
-- Create: `android/app/src/main/java/de/nereide/ablage/work/{NotificationIds,PushNotifier,PushWorker,RetryReceiver,PushStatus}.kt`
+- Create: `android/app/src/main/java/de/nereide/ablage/work/{NotificationIds,PushNotifier,PushWorker,RetryReceiver,PushStatus}.kt`, `android/app/src/main/java/de/nereide/ablage/domain/git/LocalStoreRecovery.kt`
 - Modify: `android/app/src/main/java/de/nereide/ablage/AppContainer.kt`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/res/values/strings.xml`
-- Test: `android/app/src/test/java/de/nereide/ablage/work/{NotificationIdsTest,PushStatusTest}.kt`
+- Test: `android/app/src/test/java/de/nereide/ablage/work/{NotificationIdsTest,PushStatusTest}.kt`, `android/app/src/test/java/de/nereide/ablage/domain/git/LocalStoreRecoveryTest.kt`
 
 **Interfaces:**
 - Consumes: `PushCycle`, `PushEvents`, `CycleResult` (Task 6); `PendingItems` (Task 3); `InboxPusher`, `PushOutcome`, `PinnedHostKeys`, `SshTransport` (Task 5); `SettingsRepository` (Task 4); `syncErrorRes` (Task 2).
 - Produces:
-  - `de.nereide.ablage.work.NotificationIds` — `const val SUMMARY: Int`, `PENDING: Int`, `SETUP: Int`, `fun forItem(id: String): Int`.
-  - `de.nereide.ablage.work.PushNotifier(context: Context) : PushEvents` — plus `fun ensureChannels()`.
-  - `de.nereide.ablage.work.PushWorker` — `PushWorker.enqueue(context: Context)`, `PushWorker.UNIQUE_NAME`, `PushWorker.KEY_PROGRESS_ID`.
+  - `de.nereide.ablage.work.NotificationIds` — `const val SUMMARY: Int`, `PENDING: Int`, `SETUP: Int`, `LOST: Int`, `fun forItem(id: String): Int`.
+  - `de.nereide.ablage.work.PushNotifier(context: Context) : PushEvents` — plus `fun ensureChannels()`, `fun ongoing(count: Int): android.app.Notification` and `fun lost(ids: List<String>)`.
+  - `de.nereide.ablage.domain.git.LocalStoreRecovery` — `fun reset(gitDir: File): List<String>`.
+  - `de.nereide.ablage.work.PushWorker` — `PushWorker.enqueue(context: Context)`, `PushWorker.UNIQUE_NAME`, `PushWorker.KEY_PROGRESS_ID`, and an overridden `getForegroundInfo()`.
   - `de.nereide.ablage.work.PushRunState` — `Idle`, `Pushing(id: String?)`, `WaitingForNetwork`.
   - `de.nereide.ablage.work.pushRunState(state: WorkInfo.State, runAttemptCount: Int, progressId: String?): PushRunState`.
   - `de.nereide.ablage.work.PushStatusSource` with `val state: Flow<PushRunState>`; `WorkManagerPushStatus(context: Context)`.
@@ -2604,7 +2694,8 @@ class NotificationIdsTest {
 
     @Test
     fun `the fixed ids are distinct and outside the per-item range`() {
-        val fixed = listOf(NotificationIds.SUMMARY, NotificationIds.PENDING, NotificationIds.SETUP)
+        val fixed =
+            listOf(NotificationIds.SUMMARY, NotificationIds.PENDING, NotificationIds.SETUP, NotificationIds.LOST)
         assertEquals(fixed.size, fixed.toSet().size)
         fixed.forEach { assertTrue("$it must be below the item range", it < 1000) }
     }
@@ -2629,6 +2720,53 @@ class NotificationIdsTest {
     fun `an item's id is always positive and never collides with the fixed ones`() {
         val ids = (0 until 500).map { NotificationIds.forItem("20260822T0800%02dZ-%04x".format(it % 60, it)) }
         ids.forEach { assertTrue("$it must be in the item range", it >= 1000) }
+    }
+}
+```
+
+```kotlin
+// android/app/src/test/java/de/nereide/ablage/domain/git/LocalStoreRecoveryTest.kt
+package de.nereide.ablage.domain.git
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * The spec's "local repo corrupt" row: the ids that cannot be read are named, the
+ * bare repository is reset, and the loss is shown. This is the naming-and-reset
+ * half; `PushWorker` raises the notification and records the loss for Setup.
+ */
+class LocalStoreRecoveryTest {
+
+    @get:Rule val tmp = TemporaryFolder()
+
+    @Test
+    fun `the pending ids are named from the refs directory and the store is deleted`() {
+        val gitDir = File(tmp.root, "broken.git")
+        File(gitDir, "refs/pending").mkdirs()
+        File(gitDir, "refs/pending/20260822T090000Z-0002").writeText("0".repeat(40) + "\n")
+        File(gitDir, "refs/pending/20260822T080000Z-0001").writeText("1".repeat(40) + "\n")
+        // A ref file survives a broken object database — that is the whole point:
+        // the ids can still be named when their objects can no longer be read.
+        File(gitDir, "objects/ab").mkdirs()
+        File(gitDir, "objects/ab/cdef").writeText("not an object")
+
+        val lost = LocalStoreRecovery.reset(gitDir)
+
+        assertEquals(listOf("20260822T080000Z-0001", "20260822T090000Z-0002"), lost)
+        assertFalse("the store must be gone so the next share starts clean", gitDir.exists())
+    }
+
+    @Test
+    fun `a store with nothing pending loses nothing`() {
+        val gitDir = File(tmp.root, "empty.git")
+        File(gitDir, "objects").mkdirs()
+        assertEquals(emptyList<String>(), LocalStoreRecovery.reset(gitDir))
+        assertFalse(gitDir.exists())
     }
 }
 ```
@@ -2690,7 +2828,7 @@ class PushStatusTest {
 export JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk
 cd ~/Projects/ablage/android && ./gradlew :app:testDebugUnitTest --rerun 2>&1 | tail -20
 ```
-Expected: compilation failure — `Unresolved reference: NotificationIds`, `pushRunState`, `PushRunState`.
+Expected: compilation failure — `Unresolved reference: NotificationIds`, `pushRunState`, `PushRunState`, `LocalStoreRecovery`.
 
 - [ ] **Step 3: Write `NotificationIds`**
 
@@ -2710,6 +2848,9 @@ object NotificationIds {
     const val SUMMARY: Int = 1
     const val PENDING: Int = 2
     const val SETUP: Int = 3
+
+    /** The one-off "these items could not be recovered" notification. */
+    const val LOST: Int = 4
 
     private const val ITEM_BASE = 1000
     private const val ITEM_RANGE = 100_000
@@ -2794,6 +2935,11 @@ Append inside `<resources>` in `android/app/src/main/res/values/strings.xml`:
         <item quantity="other">Set up Ablage to push %d pending items</item>
     </plurals>
     <string name="notification_setup_body">Ablage saved your share. Open Setup to add the remote and trust its host key.</string>
+    <plurals name="notification_lost">
+        <item quantity="one">%d item could not be recovered</item>
+        <item quantity="other">%d items could not be recovered</item>
+    </plurals>
+    <string name="notification_lost_body">Ablage\'s local store could not be read and had to be reset. These items were never pushed and cannot be re-created:</string>
 ```
 
 - [ ] **Step 6: Move the launcher activity into `ui/setup`**
@@ -2809,11 +2955,7 @@ git -C ~/Projects/ablage mv android/app/src/main/java/de/nereide/ablage/MainActi
 
 In the moved file change the first line to `package de.nereide.ablage.ui.setup` and add `import de.nereide.ablage.R` (the spike screen still reads `R.string.spike_*`, and `R` is no longer in the same package). In `android/app/src/main/AndroidManifest.xml` change `android:name=".MainActivity"` to `android:name=".ui.setup.MainActivity"`.
 
-```bash
-export JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk
-cd ~/Projects/ablage/android && ./gradlew assembleDebug 2>&1 | tail -3
-```
-Expected: `BUILD SUCCESSFUL`.
+**Do not build here.** Step 4's `WorkManagerPushStatus` already references `PushWorker.UNIQUE_NAME` and `PushWorker.KEY_PROGRESS_ID`, and Step 7's `RetryReceiver` calls `PushWorker.enqueue`; `PushWorker` itself is not written until Step 8. The tree only compiles again from there, and Step 11 is this task's build gate.
 
 - [ ] **Step 7: Write `PushNotifier` and the Retry receiver**
 
@@ -2904,13 +3046,48 @@ class PushNotifier(private val context: Context) : PushEvents {
             manager.cancel(NotificationIds.PENDING)
             return
         }
+        post(NotificationIds.PENDING, ongoing(count))
+        postSummary()
+    }
+
+    /**
+     * The ongoing "n items pending" notification, built but not posted.
+     *
+     * Public because [PushWorker] must hand this very notification to WorkManager
+     * from `getForegroundInfo()`: below API 31 an expedited request runs as a
+     * foreground service and WorkManager demands a notification for it. Reusing
+     * the pending indicator means the user sees one thing, not two, and it is on
+     * the low-importance channel so it never makes a sound.
+     */
+    fun ongoing(count: Int): android.app.Notification =
+        NotificationCompat.Builder(context, CHANNEL_PENDING)
+            .setContentTitle(context.resources.getQuantityString(R.plurals.notification_pending, count, count))
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openSetup())
+            .setGroup(GROUP)
+            .build()
+
+    /**
+     * The local store was unreadable and had to be reset. The ids are listed
+     * because they are all that is left of those items: the source streams
+     * belonged to the sharing app and are long gone, so nothing can re-create
+     * them. Silence here would be the app hiding a data loss.
+     */
+    fun lost(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val body = context.getString(R.string.notification_lost_body)
         post(
-            NotificationIds.PENDING,
-            NotificationCompat.Builder(context, CHANNEL_PENDING)
-                .setContentTitle(context.resources.getQuantityString(R.plurals.notification_pending, count, count))
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setOngoing(true)
-                .setSilent(true)
+            NotificationIds.LOST,
+            NotificationCompat.Builder(context, CHANNEL_RESULTS)
+                .setContentTitle(
+                    context.resources.getQuantityString(R.plurals.notification_lost, ids.size, ids.size)
+                )
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body + "\n\n" + ids.joinToString("\n")))
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setAutoCancel(true)
                 .setContentIntent(openSetup())
                 .setGroup(GROUP)
                 .build(),
@@ -3015,24 +3192,74 @@ class RetryReceiver : BroadcastReceiver() {
 }
 ```
 
-- [ ] **Step 8: Write `PushWorker`**
+- [ ] **Step 8: Write `LocalStoreRecovery` and `PushWorker`**
+
+`LocalStoreRecovery` is the spec's "local repo corrupt" row: name what is lost, then reset. It lives in `domain/git` with everything else that knows what a git directory looks like, but it deliberately imports no JGit — the store is corrupt, which is precisely the state in which JGit throws.
+
+```kotlin
+// android/app/src/main/java/de/nereide/ablage/domain/git/LocalStoreRecovery.kt
+package de.nereide.ablage.domain.git
+
+import java.io.File
+
+/**
+ * Resets the bare repository after it has been found unreadable.
+ *
+ * The ref *file names* under `refs/pending/` are ordinary directory entries and
+ * survive a broken object database, so the pending ids can still be named even
+ * when their objects can no longer be read — and naming them is all that can be
+ * done for them. The source streams belonged to the sharing app and are gone;
+ * these items cannot be re-created.
+ */
+object LocalStoreRecovery {
+
+    /**
+     * Deletes [gitDir] outright.
+     *
+     * @return the ids that were pending, in arrival order, as far as the refs
+     *   directory and `packed-refs` can still say
+     */
+    fun reset(gitDir: File): List<String> {
+        val ids = readPendingIds(gitDir)
+        gitDir.deleteRecursively()
+        return ids
+    }
+
+    private fun readPendingIds(gitDir: File): List<String> {
+        val loose = runCatching {
+            File(gitDir, "refs/pending").listFiles().orEmpty().filter { it.isFile }.map { it.name }
+        }.getOrDefault(emptyList())
+        val packed = runCatching {
+            File(gitDir, "packed-refs").takeIf { it.isFile }?.readLines().orEmpty()
+                .mapNotNull { line -> line.substringAfter("refs/pending/", "").trim().takeIf { it.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+        return (loose + packed).distinct().sorted()
+    }
+}
+```
 
 ```kotlin
 // android/app/src/main/java/de/nereide/ablage/work/PushWorker.kt
 package de.nereide.ablage.work
 
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import de.nereide.ablage.AblageApp
+import de.nereide.ablage.domain.SyncErrorCode
+import de.nereide.ablage.domain.git.GitErrors
+import de.nereide.ablage.domain.git.LocalStoreRecovery
 import de.nereide.ablage.domain.git.PinnedHostKeys
 import de.nereide.ablage.domain.git.SshTransport
 import kotlinx.coroutines.Dispatchers
@@ -3045,7 +3272,56 @@ import java.util.concurrent.TimeUnit
  */
 class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = try {
+        drain()
+    } catch (e: Exception) {
+        recover(e)
+    }
+
+    /**
+     * Required, not optional. WorkManager runs an expedited request as a
+     * foreground service below API 31 — `WorkForegroundRunnable` branches on
+     * `workSpec.expedited && Build.VERSION.SDK_INT < 31` and calls
+     * `getForegroundInfoAsync()` — and `CoroutineWorker`'s default implementation
+     * throws `IllegalStateException("Not implemented")`. `minSdk` is 26, so
+     * without this override every run on API 26–30 fails before it starts and
+     * nothing is ever pushed.
+     *
+     * `ensureChannels()` first: the notification names a channel, and a
+     * notification on a channel that does not exist is dropped.
+     */
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val container = (applicationContext as AblageApp).container
+        container.notifier.ensureChannels()
+        val count = runCatching {
+            withContext(Dispatchers.IO) { container.openPendingItems().use { it.pendingIds().size } }
+        }.getOrDefault(1).coerceAtLeast(1)
+        val notification = container.notifier.ongoing(count)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(NotificationIds.PENDING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(NotificationIds.PENDING, notification)
+        }
+    }
+
+    /**
+     * A store that cannot be read is the one failure a retry cannot mend: the
+     * spec's "local repo corrupt" row. Name what is lost, reset the repository so
+     * the next share has somewhere to go, tell the user, and record the loss for
+     * the Setup screen. Everything else is retried.
+     */
+    private suspend fun recover(e: Exception): Result {
+        if (GitErrors.fromException(e).code != SyncErrorCode.LOCAL_CORRUPT) return Result.retry()
+        val container = (applicationContext as AblageApp).container
+        val lost = withContext(Dispatchers.IO) { LocalStoreRecovery.reset(container.gitDir) }
+        container.settings.recordLoss(lost)
+        container.notifier.ensureChannels()
+        container.notifier.lost(lost)
+        container.notifier.pending(0)
+        return Result.success()
+    }
+
+    private suspend fun drain(): Result {
         val container = (applicationContext as AblageApp).container
         val notifier = container.notifier
         notifier.ensureChannels()
@@ -3102,6 +3378,18 @@ class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
          * Expedited, but with `RUN_AS_NON_EXPEDITED_WORK_REQUEST`: close in time,
          * never blocking the UI, and never failing outright when the expedited
          * quota is spent. `Constraints.NONE` — the worker checks the network itself.
+         *
+         * `REPLACE`, deliberately, and never `APPEND_OR_REPLACE`: appending turns
+         * the new request into a chained one with prerequisites, and WorkManager
+         * rejects an expedited request that has prerequisites with an
+         * `IllegalArgumentException` thrown right out of `enqueue` — which is the
+         * common path, since every save enqueues. `KEEP` would be worse than it
+         * looks too: while a failed run sits in its backoff window, `KEEP` would
+         * silently drop "Push now" and the Retry action. `REPLACE` always yields a
+         * fresh, immediately schedulable run, and cancelling one mid-flight is
+         * safe because the cycle is idempotent — an item is forgotten only after
+         * the remote has it, and a re-push of the same sha comes back
+         * `AlreadyThere`.
          */
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<PushWorker>()
@@ -3109,7 +3397,7 @@ class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+                .enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }
@@ -3139,13 +3427,34 @@ import de.nereide.ablage.work.PushStatusSource
 import de.nereide.ablage.work.WorkManagerPushStatus
 ```
 
-- [ ] **Step 10: Register the receiver**
+- [ ] **Step 10: Register the receiver and what an expedited worker needs from the manifest**
 
-In `android/app/src/main/AndroidManifest.xml`, inside `<application>` after the `<activity>` element:
+In `android/app/src/main/AndroidManifest.xml`, add the `tools` namespace to the root element:
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+```
+
+Add two permissions after the existing `POST_NOTIFICATIONS` line:
+```xml
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+```
+Below API 31 WorkManager runs an expedited request as a foreground service, and it cannot start one without `FOREGROUND_SERVICE`; from API 34 (this app targets 35) the typed permission is required as well.
+
+Inside `<application>` after the `<activity>` element:
 ```xml
         <receiver
             android:name=".work.RetryReceiver"
             android:exported="false" />
+
+        <!-- WorkManager's own foreground service, given the type API 34 demands
+             of a data-sync foreground service. tools:node="merge" edits the
+             library's declaration in place instead of duplicating it. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 ```
 
 - [ ] **Step 11: Run the tests and build**
@@ -3154,9 +3463,10 @@ In `android/app/src/main/AndroidManifest.xml`, inside `<application>` after the 
 export JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk
 cd ~/Projects/ablage/android && ./gradlew assembleDebug :app:testDebugUnitTest --rerun 2>&1 | tail -5
 grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
-  app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.work.*.xml
+  app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.work.*.xml \
+  app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.domain.git.LocalStoreRecoveryTest.xml
 ```
-Expected: `BUILD SUCCESSFUL`; `NotificationIdsTest` `tests="4"`, `PushStatusTest` `tests="5"`, `PushCycleTest` `tests="7"`, all `failures="0" errors="0"`.
+Expected: `BUILD SUCCESSFUL`; `NotificationIdsTest` `tests="4"`, `PushStatusTest` `tests="5"`, `PushCycleTest` `tests="7"`, `LocalStoreRecoveryTest` `tests="2"`, all `failures="0" errors="0"`.
 
 - [ ] **Step 12: Commit**
 
@@ -3184,8 +3494,8 @@ One state beyond the spec's four: `ShareState.Failed`. The spec's error table ha
 - Produces:
   - `de.nereide.ablage.ui.share.SharedInput(title: String?, text: String?, uris: List<String>)` and `fun parseShare(subject: String?, text: String?, uris: List<String>): SharedInput`.
   - `de.nereide.ablage.ui.share.SharedFile(uri: String, displayName: String?, mime: String?, size: Long)`.
-  - `de.nereide.ablage.ui.share.ContentSource` — `fun describe(uri: String): SharedFile`, `fun open(uri: String): InputStream`; `ResolverContentSource(context: Context)`.
-  - `de.nereide.ablage.ui.share.SharePreview(title: String?, text: String?, url: String?, files: List<SharedFile>)`.
+  - `de.nereide.ablage.ui.share.ContentSource` — `fun describe(uri: String): SharedFile`, `fun open(uri: String): InputStream`, `fun thumbnail(uri: String, maxPixels: Int): android.graphics.Bitmap?` (default `null`); `ResolverContentSource(context: Context)`.
+  - `de.nereide.ablage.ui.share.SharePreview(title: String?, text: String?, url: String?, files: List<SharedFile>, thumbnail: android.graphics.Bitmap? = null)`.
   - `de.nereide.ablage.ui.share.ShareState` — `Editing(preview, comment, totalBytes, overThreshold)`, `Saving`, `Saved`, `NothingToStore`, `Failed(error: SyncError)`.
   - `de.nereide.ablage.ui.share.ShareViewModel(input, content, settings, openPending, onSaved, clock, random, io)` with `val state: StateFlow<ShareState>`, `fun onCommentChange(text: String)`, `fun save()`.
   - `@Composable fun ShareContent(state: ShareState, onComment: (String) -> Unit, onSave: () -> Unit, onCancel: () -> Unit)` and `@Composable fun ShareDialog(...)`.
@@ -3481,6 +3791,8 @@ fun parseShare(subject: String?, text: String?, uris: List<String>): SharedInput
 package de.nereide.ablage.ui.share
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
@@ -3501,6 +3813,19 @@ data class SharedFile(
 interface ContentSource {
     fun describe(uri: String): SharedFile
     fun open(uri: String): InputStream
+
+    /**
+     * A down-sampled bitmap for the card's preview, or null when this uri is not
+     * an image or cannot be decoded. Never the full-resolution image: a 12 MP
+     * photo decoded whole is ~48 MB of heap for a 160 dp preview.
+     *
+     * @param maxPixels the longest edge the caller wants, in pixels
+     *
+     * The default is `null` so the JVM fakes stay Android-free — the whole point
+     * of this interface is that `ShareViewModel` is testable without a
+     * `ContentResolver`, and there is no `BitmapFactory` in a unit test.
+     */
+    fun thumbnail(uri: String, maxPixels: Int): Bitmap? = null
 }
 
 /**
@@ -3537,6 +3862,32 @@ class ResolverContentSource(context: Context) : ContentSource {
         spooled[uri]?.inputStream()
             ?: requireNotNull(resolver.openInputStream(Uri.parse(uri))) { "cannot read $uri" }
 
+    /**
+     * Two passes: `inJustDecodeBounds` to learn the size without allocating, then
+     * a decode with the power-of-two `inSampleSize` that brings the longest edge
+     * under [maxPixels]. The stream is reopened for the second pass because a
+     * content-provider stream is one-shot.
+     *
+     * A broken or unsupported image returns null. A preview must never be the
+     * reason a share cannot be saved.
+     */
+    override fun thumbnail(uri: String, maxPixels: Int): Bitmap? {
+        val parsed = Uri.parse(uri)
+        if (resolver.getType(parsed)?.startsWith("image/") != true) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            open(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
+            val longestEdge = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longestEdge <= 0) return null
+            var sample = 1
+            while (longestEdge / sample > maxPixels) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            open(uri).use { BitmapFactory.decodeStream(it, null, options) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun spool(uri: String, parsed: Uri): File {
         val target = File.createTempFile("share", null, appContext.cacheDir)
         requireNotNull(resolver.openInputStream(parsed)) { "cannot read $uri" }.use { input ->
@@ -3554,6 +3905,7 @@ class ResolverContentSource(context: Context) : ContentSource {
 // android/app/src/main/java/de/nereide/ablage/ui/share/ShareViewModel.kt
 package de.nereide.ablage.ui.share
 
+import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.nereide.ablage.data.SettingsRepository
@@ -3594,12 +3946,19 @@ sealed interface ShareState {
     data class Failed(val error: SyncError) : ShareState
 }
 
-/** What the card shows above the comment field. */
+/**
+ * What the card shows above the comment field: a thumbnail for images, the link
+ * for a url, the text for text, and for several files a count and their names.
+ *
+ * [thumbnail] is the first `image/*` file, already decoded and sampled down on
+ * the IO dispatcher — the composable only draws it.
+ */
 data class SharePreview(
     val title: String?,
     val text: String?,
     val url: String?,
     val files: List<SharedFile>,
+    val thumbnail: Bitmap? = null,
 )
 
 /**
@@ -3650,6 +4009,12 @@ class ShareViewModel(
             return
         }
         val files = withContext(io) { input.uris.map(content::describe) }
+        // Decoding is IO plus a big allocation; neither belongs on the main
+        // thread, and the card renders text-only until it arrives.
+        val thumbnail = withContext(io) {
+            files.firstOrNull { it.mime?.startsWith("image/") == true }
+                ?.let { content.thumbnail(it.uri, THUMBNAIL_MAX_PIXELS) }
+        }
         val total = files.sumOf { it.size }
         _state.value = ShareState.Editing(
             preview = SharePreview(
@@ -3657,6 +4022,7 @@ class ShareViewModel(
                 text = input.text,
                 url = Item.firstUrl(input.text),
                 files = files,
+                thumbnail = thumbnail,
             ),
             comment = "",
             totalBytes = total,
@@ -3690,6 +4056,11 @@ class ShareViewModel(
             pending.writeItem(id.value, payload, item.commitSubject(names.firstOrNull()))
         }
     }
+
+    private companion object {
+        /** Longest edge of the preview bitmap; the card is never wider than this. */
+        const val THUMBNAIL_MAX_PIXELS = 512
+    }
 }
 ```
 
@@ -3716,6 +4087,7 @@ Append inside `<resources>` in `android/app/src/main/res/values/strings.xml`:
     <string name="share_nothing_to_store">There is nothing to store in this share.</string>
     <string name="share_total_size">Total size: %1$s</string>
     <string name="share_size_warning">This is larger than your warning threshold. Saving is still fine.</string>
+    <string name="share_thumbnail_description">Preview of the shared image</string>
     <plurals name="share_file_count">
         <item quantity="one">%d file</item>
         <item quantity="other">%d files</item>
@@ -3742,10 +4114,12 @@ Append inside `<resources>` in `android/app/src/main/res/values/themes.xml`:
 // android/app/src/main/java/de/nereide/ablage/ui/share/ShareScreen.kt
 package de.nereide.ablage.ui.share
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -3756,6 +4130,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -3823,6 +4199,16 @@ private fun Editing(
     onCancel: () -> Unit,
 ) {
     val preview = state.preview
+    // Thumbnail for images, the link for a url, the text for text, and for
+    // several files a count and their names — the spec's preview row, in order.
+    preview.thumbnail?.let { bitmap ->
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = stringResource(R.string.share_thumbnail_description),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxWidth().height(160.dp),
+        )
+    }
     preview.url?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     if (preview.url == null) {
         preview.text?.let { Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis) }
@@ -4004,7 +4390,7 @@ The launcher screen. Its first element is the queue card, because trust comes fr
   - `de.nereide.ablage.domain.KeySetupLinks.forRemoteUrl(url: String): String?` and `KeySetupLinks.hostOf(url: String): String?`.
   - `de.nereide.ablage.ui.setup.Verification` — `Unverified`, `Verified(at: Long)`, `HostKeyChanged`.
   - `de.nereide.ablage.ui.setup.SetupState` (fields below) with `val canPushNow: Boolean`.
-  - `de.nereide.ablage.ui.setup.SetupViewModel(settings, keys, openPending, pushStatus, probe, requestPush, io)` with `val state: StateFlow<SetupState>`, `fun onRemoteUrlChange(String)`, `fun onSizeWarnMbChange(Int)`, `fun refresh()`, `fun verify()`, `fun confirmHostKey()`, `fun dismissHostKey()`, `fun retrustHostKey()`, `fun pushNow()`.
+  - `de.nereide.ablage.ui.setup.SetupViewModel(settings, keys, openPending, pushStatus, probe, requestPush, io)` with `val state: StateFlow<SetupState>`, `fun onRemoteUrlChange(String)`, `fun onSizeWarnMbChange(Int)`, `fun refresh()`, `fun verify()`, `fun confirmHostKey()`, `fun dismissHostKey()`, `fun retrustHostKey()`, `fun pushNow()`, `fun dismissLoss()`.
   - `AppContainer.probe: RemoteProbe`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -4278,6 +4664,21 @@ class SetupViewModelTest {
         val model = viewModel()
         assertEquals(1_700_000_000_000, model.state.value.lastPushAt)
     }
+
+    @Test
+    fun `items lost to a corrupt store are shown until the user dismisses them`() = runTest(dispatcher) {
+        settings.recordLoss(listOf("20260822T090000Z-0002", "20260822T080000Z-0001"))
+        val model = viewModel()
+
+        assertEquals(
+            listOf("20260822T080000Z-0001", "20260822T090000Z-0002"),
+            model.state.value.lostIds,
+        )
+
+        model.dismissLoss()
+
+        assertTrue("the card must go away once it has been read", model.state.value.lostIds.isEmpty())
+    }
 }
 ```
 
@@ -4377,6 +4778,11 @@ data class SetupState(
     val verifying: Boolean = false,
     val confirmFingerprint: String? = null,
     val error: SyncError? = null,
+    /**
+     * Items whose objects were lost when a corrupt store had to be reset. The
+     * screen names them; nothing can bring them back.
+     */
+    val lostIds: List<String> = emptyList(),
 ) {
     /** Nothing to push, or something already pushing, means the button is dead. */
     val canPushNow: Boolean
@@ -4419,6 +4825,7 @@ class SetupViewModel(
                         current.verifiedAt != null -> Verification.Verified(current.verifiedAt)
                         else -> Verification.Unverified
                     },
+                    lostIds = current.lostIds.sorted(),
                 ).withBlock(current.isConfigured)
             }
         }
@@ -4434,8 +4841,17 @@ class SetupViewModel(
     /** Re-reads the queue. Called on resume and whenever the worker moves. */
     fun refresh() {
         viewModelScope.launch {
-            val count = withContext(io) { openPending().use { it.pendingIds().size } }
-            _state.value = _state.value.copy(pendingCount = count)
+            val count = withContext(io) { runCatching { openPending().use { it.pendingIds().size } } }
+            count.onSuccess { _state.value = _state.value.copy(pendingCount = it) }
+            count.onFailure {
+                // The store cannot be read at all. Recovery — naming the lost ids,
+                // resetting the repository, raising the notification — belongs to
+                // PushWorker and happens in one place; here it is enough to stop
+                // showing a count that is not true and to make sure the worker
+                // runs. Its recorded loss comes back through `settings`.
+                _state.value = _state.value.copy(pendingCount = 0)
+                requestPush()
+            }
         }
     }
 
@@ -4501,6 +4917,11 @@ class SetupViewModel(
         _state.value = _state.value.copy(confirmFingerprint = null)
     }
 
+    /** The user has read which items were lost; stop showing the card. */
+    fun dismissLoss() {
+        viewModelScope.launch { settings.clearLoss() }
+    }
+
     /**
      * Re-trust after a change: the old pin goes first, so the probe comes back as
      * a first use and the user is shown the new fingerprint to accept explicitly.
@@ -4533,7 +4954,7 @@ grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.ui.setup.SetupViewModelTest.xml \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.domain.KeySetupLinksTest.xml
 ```
-Expected: `SetupViewModelTest` `tests="12"` and `KeySetupLinksTest` `tests="5"`, both `failures="0" errors="0"`.
+Expected: `SetupViewModelTest` `tests="13"` and `KeySetupLinksTest` `tests="5"`, both `failures="0" errors="0"`.
 
 - [ ] **Step 6: Replace the spike strings with the real ones**
 
@@ -4569,6 +4990,13 @@ In `android/app/src/main/res/values/strings.xml`, **delete** `main_placeholder` 
     <string name="setup_host_key_reject">Cancel</string>
     <string name="setup_size_threshold">Warn above %1$d MB</string>
     <string name="setup_key_copied">Public key copied</string>
+    <plurals name="setup_lost_title">
+        <item quantity="one">%d item was lost</item>
+        <item quantity="other">%d items were lost</item>
+    </plurals>
+    <string name="setup_lost_body">Ablage\'s local store could not be read and had to be reset. These items were never pushed, and they cannot be re-created:</string>
+    <string name="setup_lost_dismiss">Dismiss</string>
+    <string name="setup_notifications_denied">Without notification permission Ablage cannot tell you when an item is pushed or fails. You can grant it in Android\'s app settings.</string>
 ```
 
 - [ ] **Step 7: Write the screen**
@@ -4588,6 +5016,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -4618,12 +5047,15 @@ fun SetupScreen(
     onConfirmHostKey: () -> Unit,
     onDismissHostKey: () -> Unit,
     onRetrustHostKey: () -> Unit,
+    onDismissLoss: () -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         QueueCard(state, onPushNow)
+
+        if (state.lostIds.isNotEmpty()) LossCard(state.lostIds, onDismissLoss)
 
         Text(stringResource(R.string.setup_intro))
 
@@ -4714,6 +5146,33 @@ private fun QueueCard(state: SetupState, onPushNow: () -> Unit) {
     }
 }
 
+/**
+ * Shown after a corrupt store had to be reset. The spec's error table requires
+ * the loss to be visible here and not only in a notification that may have been
+ * swiped away — these ids are all that is left of those items.
+ */
+@Composable
+private fun LossCard(lostIds: List<String>, onDismissLoss: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                pluralStringResource(R.plurals.setup_lost_title, lostIds.size, lostIds.size),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(stringResource(R.string.setup_lost_body), style = MaterialTheme.typography.bodySmall)
+            Text(
+                lostIds.joinToString("\n"),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = onDismissLoss) { Text(stringResource(R.string.setup_lost_dismiss)) }
+        }
+    }
+}
+
 @Composable
 private fun pushStateText(state: SetupState): String {
     state.blocked?.let { return stringResource(R.string.setup_state_blocked, syncErrorText(it)) }
@@ -4737,24 +5196,35 @@ private fun verificationText(state: SetupState): String = when (val verification
 }
 ```
 
-- [ ] **Step 8: Replace the spike activity**
+- [ ] **Step 8: Replace the spike activity, and ask for the notification permission**
+
+The manifest has declared `POST_NOTIFICATIONS` since the spike, but on API 33+ a declaration grants nothing: the permission starts denied, `NotificationManagerCompat.notify` silently drops everything, and every notification the spec asks for — "Pushed", the failure with Retry, the ongoing "n items pending", "Set up Ablage to push n pending items" — never appears. Setup is the right place to ask: it is the launcher screen, and the request is made once, on its first composition.
 
 ```kotlin
 // android/app/src/main/java/de/nereide/ablage/ui/setup/MainActivity.kt
 package de.nereide.ablage.ui.setup
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -4797,6 +5267,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface {
                     val state by model.state.collectAsState()
+                    RequestNotificationPermission()
                     SetupScreen(
                         state = state,
                         onRemoteUrlChange = model::onRemoteUrlChange,
@@ -4812,10 +5283,35 @@ class MainActivity : ComponentActivity() {
                         onConfirmHostKey = model::confirmHostKey,
                         onDismissHostKey = model::dismissHostKey,
                         onRetrustHostKey = model::retrustHostKey,
+                        onDismissLoss = model::dismissLoss,
                     )
                 }
             }
         }
+    }
+}
+
+/**
+ * Asks for `POST_NOTIFICATIONS` once, on API 33+ only — below 33 the permission
+ * does not exist and is granted by the manifest declaration alone.
+ *
+ * Refusal is not fatal and nothing is blocked: the queue card on this very screen
+ * is the authoritative view of what is waiting, notifications only save the user
+ * from having to open it. The toast says so instead of nagging.
+ */
+@Composable
+private fun RequestNotificationPermission() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+            Toast.makeText(context, R.string.setup_notifications_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 ```
@@ -4904,7 +5400,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk
 cd ~/Projects/ablage/android && ./gradlew installDebug 2>&1 | tail -2
 ```
 
-Open Ablage from the launcher: the queue card says "Everything is pushed", the state line says "Blocked: Ablage is not set up yet." Paste
+Open Ablage from the launcher. On Android 13 and later it asks for notification permission on this first launch — **grant it**; every notification check below depends on it (if it was refused earlier, grant it under Settings → Apps → Ablage → Notifications before continuing). The queue card says "Everything is pushed", the state line says "Blocked: Ablage is not set up yet." Paste
 `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git`, copy the public key onto the forge if it is not there already, tap **Verify**, and accept the fingerprint. The status line becomes "Verified on …".
 
 Then, in order:
@@ -4974,11 +5470,12 @@ Run this checklist against the plan before executing it.
 
 | spec section | task |
 | --- | --- |
-| share card: preview, comment, total size, warning, Save, Cancel | 8 |
+| share card: preview (image thumbnail, url, text, file count and names), comment, total size, warning, Save, Cancel | 8 (`SharePreview.thumbnail`, `ContentSource.thumbnail`) |
 | refusal when there is nothing to store | 8 (`SharedInput.hasSomething`, `ShareState.NothingToStore`) |
 | container-agnostic content composable | 8 (`ShareContent` / `ShareDialog`) |
 | expedited `PushWorker`, `Constraints.NONE`, own connectivity check | 7 |
 | four notification kinds, group `ablage`, two channels | 7 |
+| notifications actually reachable on the device: `POST_NOTIFICATIONS` requested at runtime, `getForegroundInfo` for expedited work below API 31, `FOREGROUND_SERVICE*` in the manifest | 9 (`RequestNotificationPermission`) + 7 (worker, manifest) |
 | queue status card: count, last push, state, Push now | 9 |
 | explanation block, remote field, key + copy + forge link | 9 |
 | Verify: connect, TOFU dialog, dry-run push | 5 (probe) + 9 (dialog) |
@@ -4988,14 +5485,14 @@ Run this checklist against the plan before executing it.
 | spike-only code deleted | 5 (`LoggingHostKeys`) + 9 (UI, prefs, strings) |
 | `SettingsRepository`, `ItemJson`, `FileNaming`, `ItemId`, `SyncError`, `SyncErrorText`, `PushWorker`, `PushNotifier`, `NotificationIds`, `ShareActivity`, `ShareScreen`, `ShareViewModel`, `MainActivity`, `SetupScreen`, `SetupViewModel`, `AppContainer` | 1, 2, 4, 7, 8, 9 |
 | data flow and crash safety | 6 (`PushCycle`, and its tests) |
-| error-handling table, every row | 6 (no network, rejected, host key, unconfigured), 7 (notifications), 8 (invalid share, over threshold), 2 (`LOCAL_CORRUPT`) |
+| error-handling table, every row | 6 (no network, rejected, host key, unconfigured), 7 (notifications), 8 (invalid share, over threshold), 2 + 7 + 9 (local repo corrupt: `SyncErrorCode.LOCAL_CORRUPT`, `LocalStoreRecovery.reset` + the lost-ids notification in `PushWorker.recover`, `SettingsRepository.recordLoss`, and Setup's loss card) |
 | testing list, every bullet | 1 (fixtures), 3 (`ablage post` comparison, `ReceivePackServer` still green), 6 (`PushCycle` with a fake pusher), 8 and 9 (view models with fakes), 9 (pending count from a fake) |
 | release: `versionName=0.2.0`, existing key, Obtainium | 10 |
 | non-goals | nothing implements them; no task adds a picker, an item view, editing, or a second remote |
 
 **Placeholder scan.** No "TBD", no "add error handling", no "similar to Task N", no test described without its code. Every code step carries the code it asks for.
 
-**Type consistency.** The names used across tasks, defined once: `PendingItems.writeItem/pendingIds/subject/forget/prune`, `StreamSource(length, open)`, `PushOutcome.{Pushed, AlreadyThere, Rejected(error)}`, `SyncError(code, detail)`, `SyncErrorCode.*`, `Settings.isConfigured`, `SettingsRepository.{settings, current, setRemoteUrl, setSizeWarnBytes, pinHostKey, clearHostKey, setVerifiedAt, setLastPushAt, DEFAULT_SIZE_WARN_BYTES}`, `PushEvents.{pushed, failed, pending, setupRequired}`, `CycleResult(pushed, failed, remaining, blocked)`, `PushRunState.{Idle, Pushing, WaitingForNetwork}`, `PushWorker.{UNIQUE_NAME, KEY_PROGRESS_ID, enqueue}`, `ProbeResult.{Trusted, FirstUse, Failed}`, `PinnedHostKeys.{expect, observed, rejection}`, `ItemId.{value, createdAt, relativeDir, generate, parse}`, `Item.{create, isValid, commitSubject, firstUrl}`, `ItemJson.render`, `FileNaming.{fileName, extensionForMime}`, `syncErrorRes` / `syncErrorText`, `AppContainer.{settings, keys, gitDir, applicationScope, openPendingItems, notifier, pusher, pushStatus, probe}`.
+**Type consistency.** The names used across tasks, defined once: `PendingItems.writeItem/pendingIds/subject/forget/prune`, `StreamSource(length, open)`, `PushOutcome.{Pushed, AlreadyThere, Rejected(error)}`, `SyncError(code, detail)`, `SyncErrorCode.*`, `Settings.isConfigured`, `SettingsRepository.{settings, current, setRemoteUrl, setSizeWarnBytes, pinHostKey, clearHostKey, setVerifiedAt, setLastPushAt, DEFAULT_SIZE_WARN_BYTES}`, `PushEvents.{pushed, failed, pending, setupRequired}`, `CycleResult(pushed, failed, remaining, blocked)`, `PushRunState.{Idle, Pushing, WaitingForNetwork}`, `PushWorker.{UNIQUE_NAME, KEY_PROGRESS_ID, enqueue}`, `ProbeResult.{Trusted, FirstUse, Failed}`, `PinnedHostKeys.{expect, observed, rejection}`, `ItemId.{value, createdAt, relativeDir, generate, parse}`, `Item.{create, isValid, commitSubject, firstUrl}`, `ItemJson.render`, `FileNaming.{fileName, extensionForMime}`, `syncErrorRes` / `syncErrorText`, `AppContainer.{settings, keys, gitDir, applicationScope, openPendingItems, notifier, pusher, pushStatus, probe}`, `SettingsRepository.{recordLoss, clearLoss}` with `Settings.lostIds`, `LocalStoreRecovery.reset`, `NotificationIds.LOST`, `PushNotifier.{ensureChannels, ongoing, lost}`, `ContentSource.{describe, open, thumbnail}` with `SharePreview.thumbnail`, `SetupState.lostIds` and `SetupViewModel.dismissLoss` (rendered by `SetupScreen`'s `onDismissLoss`).
 
 ## Execution Handoff
 
