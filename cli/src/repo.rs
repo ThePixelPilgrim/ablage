@@ -96,3 +96,45 @@ fn dirs(parent: &Path) -> Result<Vec<PathBuf>, Failure> {
     v.sort();
     Ok(v)
 }
+
+#[derive(Debug, serde::Serialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub blob: String,
+}
+
+impl Repo {
+    /// Files of an item as committed at HEAD: `git ls-tree -l` gives size and blob id for free.
+    pub fn list_files(&self, id: &ItemId) -> Result<Vec<FileEntry>, Failure> {
+        let rel = id.relative_dir().join("files");
+        let rel = rel.to_str().expect("ascii path").to_string();
+        let abs_dir = self.root.join(&rel);
+        if !abs_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        // Lines: `100644 blob <sha> <size>\t<path>`
+        let out = self.git.run(&["ls-tree", "-l", "HEAD", "--", &format!("{rel}/")])?;
+        let mut entries = Vec::new();
+        for line in out.lines() {
+            let (meta, path) = match line.split_once('\t') {
+                Some(x) => x,
+                None => continue,
+            };
+            let cols: Vec<&str> = meta.split_whitespace().collect();
+            if cols.len() != 4 || cols[1] != "blob" {
+                continue;
+            }
+            let name = path.rsplit('/').next().unwrap_or(path).to_string();
+            entries.push(FileEntry {
+                path: self.root.join(path),
+                name,
+                size: cols[3].parse().unwrap_or(0),
+                blob: cols[2].to_string(),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+}

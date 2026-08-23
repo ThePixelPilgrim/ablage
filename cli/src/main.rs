@@ -3,6 +3,7 @@
 use ablage::cmd;
 use ablage::exit::{CmdResult, Failure};
 use ablage::git::Git;
+use ablage::item::ItemId;
 use ablage::repo::Repo;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -35,6 +36,21 @@ enum Command {
         /// Files to attach, in order
         files: Vec<PathBuf>,
     },
+    /// List item ids in arrival order
+    Ls {
+        /// Only ids greater than this one
+        #[arg(long)]
+        after: Option<String>,
+        /// One item.json object per line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one item and its files
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn run(cli: Cli) -> CmdResult {
@@ -45,6 +61,14 @@ fn run(cli: Cli) -> CmdResult {
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },
         ),
+        Command::Ls { after, json } => {
+            let after = after.map(|a| ItemId::parse(&a).map_err(|e| Failure::usage(e.to_string()))).transpose()?;
+            cmd::ls::run(&repo, after, json)
+        }
+        Command::Show { id, json } => {
+            let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
+            cmd::show::run(&repo, &id, json)
+        }
     }
 }
 

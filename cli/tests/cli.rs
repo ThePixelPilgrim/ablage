@@ -57,3 +57,53 @@ fn common_git_log_subject(dir: &std::path::Path) -> String {
         .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
+
+#[test]
+fn ls_lists_ids_in_order_and_after_filters() {
+    let sb = Sandbox::new("ls");
+    let a = sb.ok(&["post", "--no-push", "-c", "first"]).trim().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1100)); // ids have second precision
+    let b = sb.ok(&["post", "--no-push", "-c", "second"]).trim().to_string();
+    assert!(a < b);
+
+    assert_eq!(sb.ok(&["ls"]), format!("{a}\n{b}\n"));
+    assert_eq!(sb.ok(&["ls", "--after", &a]), format!("{b}\n"));
+    assert_eq!(sb.ok(&["ls", "--after", &b]), "");
+
+    let json = sb.ok(&["ls", "--json"]);
+    let lines: Vec<&str> = json.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["id"], a);
+    assert_eq!(first["comment"], "first");
+}
+
+#[test]
+fn show_prints_item_and_files_with_size_and_blob() {
+    let sb = Sandbox::new("show");
+    let f = sb.tmp.join("note.txt");
+    fs::write(&f, b"hello\n").unwrap();
+    let id = sb.ok(&["post", "--no-push", "-c", "c", f.to_str().unwrap()]).trim().to_string();
+
+    let human = sb.ok(&["show", &id]);
+    assert!(human.contains("\"comment\": \"c\""));
+    assert!(human.contains("01-note.txt"));
+    assert!(human.contains("6 B"));
+
+    let json: serde_json::Value = serde_json::from_str(&sb.ok(&["show", &id, "--json"])).unwrap();
+    assert_eq!(json["item"]["id"], id);
+    assert_eq!(json["files"][0]["name"], "01-note.txt");
+    assert_eq!(json["files"][0]["size"], 6);
+    // `git hash-object` of "hello\n" is a well-known sha
+    assert_eq!(json["files"][0]["blob"], "ce013625030ba8dba906f756967f9e9ca394464a");
+    let path = json["files"][0]["path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).is_absolute() && path.ends_with("01-note.txt"));
+    assert!(json["dir"].as_str().unwrap().ends_with(&id));
+}
+
+#[test]
+fn show_unknown_id_exits_1() {
+    let sb = Sandbox::new("show-missing");
+    let out = sb.run(&["show", "20260101T000000Z-0000"]);
+    assert_eq!(out.status.code(), Some(1));
+}
