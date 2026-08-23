@@ -107,3 +107,50 @@ fn show_unknown_id_exits_1() {
     let out = sb.run(&["show", "20260101T000000Z-0000"]);
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn next_and_ack_walk_the_queue_per_consumer() {
+    let sb = Sandbox::new("next");
+    let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let b = sb.ok(&["post", "--no-push", "-c", "b"]).trim().to_string();
+
+    assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), a);
+    assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), a, "next is idempotent until ack");
+    sb.ok(&["ack", "kb-ingest", &a]);
+    assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), b);
+    sb.ok(&["ack", "kb-ingest", &b]);
+
+    let drained = sb.run(&["next", "kb-ingest"]);
+    assert_eq!(drained.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&drained.stdout), "");
+
+    // A second consumer is unaffected.
+    assert_eq!(sb.ok(&["next", "backup"]).trim(), a);
+
+    // --json yields the item.
+    let json: serde_json::Value = serde_json::from_str(&sb.ok(&["next", "backup", "--json"])).unwrap();
+    assert_eq!(json["comment"], "a");
+
+    // Cursor file is one line with the id, where ABLAGE_STATE_DIR points.
+    assert_eq!(fs::read_to_string(sb.state.join("kb-ingest")).unwrap(), format!("{b}\n"));
+}
+
+#[test]
+fn ack_refuses_to_move_backwards_unless_forced() {
+    let sb = Sandbox::new("ack-back");
+    let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let b = sb.ok(&["post", "--no-push", "-c", "b"]).trim().to_string();
+    sb.ok(&["ack", "kb-ingest", &b]);
+    assert_eq!(sb.run(&["ack", "kb-ingest", &a]).status.code(), Some(2));
+    sb.ok(&["ack", "kb-ingest", &a, "--force"]);
+    assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), b);
+}
+
+#[test]
+fn ack_of_unknown_item_exits_1_and_bad_consumer_name_exits_2() {
+    let sb = Sandbox::new("ack-bad");
+    assert_eq!(sb.run(&["ack", "kb-ingest", "20260101T000000Z-0000"]).status.code(), Some(1));
+    assert_eq!(sb.run(&["next", "../etc"]).status.code(), Some(2));
+}

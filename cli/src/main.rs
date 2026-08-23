@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use ablage::cmd;
+use ablage::cursor::CursorStore;
 use ablage::exit::{CmdResult, Failure};
 use ablage::git::Git;
 use ablage::item::ItemId;
@@ -51,6 +52,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print the next item a consumer has not acked (exit 1 when drained)
+    Next {
+        consumer: String,
+        /// Print the item.json object instead of the id
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record that a consumer has processed an item
+    Ack {
+        consumer: String,
+        id: String,
+        /// Allow moving the cursor backwards
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn run(cli: Cli) -> CmdResult {
@@ -68,6 +84,11 @@ fn run(cli: Cli) -> CmdResult {
         Command::Show { id, json } => {
             let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
             cmd::show::run(&repo, &id, json)
+        }
+        Command::Next { consumer, json } => cmd::next::run(&repo, &CursorStore::open()?, &consumer, json),
+        Command::Ack { consumer, id, force } => {
+            let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
+            cmd::ack::run(&repo, &CursorStore::open()?, &consumer, &id, force)
         }
     }
 }
