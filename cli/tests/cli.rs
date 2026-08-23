@@ -209,3 +209,23 @@ fn pull_ignores_inbox_refs_that_are_not_item_ids() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("not-an-id"));
     assert!(sb.remote_branches().contains(&"inbox/not-an-id".to_string()), "junk is left alone");
 }
+
+#[test]
+fn doctor_reports_green_on_a_healthy_setup() {
+    let sb = Sandbox::new("doctor");
+    sb.push_orphan("20260822T120000Z-dddd", "pending", &[]);
+    let out = sb.ok(&["doctor"]);
+    assert!(out.contains("ok   git "), "{out}");
+    assert!(out.contains("ok   repo "), "{out}");
+    assert!(out.contains("ok   remote "), "{out}");
+    assert!(out.contains("warn inbox 1 branch(es) not yet integrated"), "{out}");
+    assert!(out.contains("ok   cursors "), "{out}");
+}
+
+#[test]
+fn doctor_fails_without_a_repo() {
+    let sb = Sandbox::new("doctor-norepo");
+    let out = sb.ablage().env("ABLAGE_DIR", sb.tmp.join("nowhere")).arg("doctor").output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fail repo "));
+}

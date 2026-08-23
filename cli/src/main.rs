@@ -61,6 +61,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Check git, repo, remote, pending inbox branches and cursors
+    Doctor,
     /// Record that a consumer has processed an item
     Ack {
         consumer: String,
@@ -72,9 +74,13 @@ enum Command {
 }
 
 fn run(cli: Cli) -> CmdResult {
+    if let Command::Doctor = cli.command {
+        return cmd::doctor::run(cli.repo);
+    }
     Git::preflight()?;
     let repo = Repo::open(cli.repo)?;
     match cli.command {
+        Command::Doctor => unreachable!(),
         Command::Post { comment, url, title, text, no_push, files } => cmd::post::run(
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },
