@@ -256,9 +256,11 @@ fetched. Writing an item is: insert file blobs while streaming from the content
 provider, insert the `item.json` blob, build `files/` → `<id>/` → `<MM>/` → `<YYYY>/` → `items/` →
 root trees, build a commit with no parent, update `refs/pending/<id>`.
 
-**Open risk:** JGit `PushCommand` from a bare repository to a new ref over the
-Strohhalm SSH stack has never run on a device; `receive-pack` was never
-exercised in Strohhalm. That is the spike.
+**Resolved (spike, 2026-08-23):** JGit `PushCommand` from a bare repository to
+a new ref over the Strohhalm SSH stack works on a real device against
+Forgejo — a parentless commit pushed to `inbox/<id>` and drained by the CLI's
+`pull`. No Kotlin `receive-pack` fallback is needed. See "Spike result
+(2026-08-23)" below for the evidence.
 
 ### Authentication
 
@@ -433,3 +435,52 @@ Reopen only on explicit request.
 - Git identity `Ablage <ablage@<device model>>`.
 - CLI in Rust in this repository, git as a subprocess, cursors in XDG state.
 - Files copied from Strohhalm, no shared module.
+
+## Spike result (2026-08-23)
+
+Passed. JGit's object layer plus MINA SSHD pushed a parentless commit from a
+real device to `inbox/<id>` on the Forgejo remote, and the Rust CLI drained it
+onto `main`. No Kotlin `receive-pack` fallback is needed.
+
+Device: Motorola Edge 60, Android (version not recorded). App build: GitHub
+prerelease v0.1.0-spike, installed via Obtainium. Remote:
+`ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git`.
+
+Phone status text after tapping "Push a test item":
+
+```
+Pushed
+id=20260823T150026Z-d874
+host key: SHA256:lDV8oZpU8KbMp5Z2ddXkRQVSw5b30cSyHzIoE41Arbo
+pending: []
+```
+
+Computer (`cd ~/ablage`):
+
+```
+$ git ls-remote --heads origin
+1723fb9e6a8107a511d0fceb9f99d0acb9b948f2	refs/heads/inbox/20260823T150026Z-d874
+a58ade821c8aa045e10452f94d9447bacbde2ca5	refs/heads/main
+
+$ ablage pull
+integrated 20260823T150026Z-d874
+
+$ ablage show 20260823T150026Z-d874
+{
+  "id": "20260823T150026Z-d874",
+  "created_at": "2026-08-23T15:00:26Z",
+  "source": "ablage-android",
+  "title": null,
+  "url": null,
+  "text": null,
+  "comment": "spike push from motorola edge 60",
+  "tags": []
+}
+files:
+  01-hello.txt  21 B  cec8babfd939f23a6e153164f133054d006e7eea  /home/christoph/ablage/items/2026/08/20260823T150026Z-d874/files/01-hello.txt
+```
+
+Afterwards, `git log --oneline` on `main` showed
+`7de452e ablage: 20260823T150026Z-d874 spike push from motorola edge 60` on
+top of `a58ade8 Initial commit`; `git ls-remote --heads origin` showed only
+`refs/heads/main` at `7de452e` — the inbox branch was gone.

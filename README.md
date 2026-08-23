@@ -8,7 +8,8 @@ its own — the git remote is the server.
 
 Spec approved; the Rust CLI and the JVM (in-process SSH) spike are implemented.
 The device spike — pushing an orphan commit from a phone to the real Forgejo —
-is pending. Implementation follows
+has passed (2026-08-23). Next is the Android app: Share and Setup screens, push
+worker. Implementation follows
 [`docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md`](docs/superpowers/plans/2026-08-22-ablage-spike-cli-skill.md).
 
 ## Deployment
