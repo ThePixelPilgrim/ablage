@@ -22,6 +22,7 @@
 - `SshdEnvironment.install(filesDir)` and `AndroidSystemReader.install()` run first in `AblageApp.onCreate`, before anything else.
 - Every JGit transport command calls `setTimeout(300)`.
 - **Only files under `android/app/src/main/java/de/nereide/ablage/domain/git/` may import JGit or MINA SSHD** in `src/main`. Library exceptions never leave that package; they are mapped to `SyncError` there. Tests may import both.
+- `domain/SyncError` is, in the spec's exact words, "**produced only inside `domain/git`**, never carrying a library exception". The one sanctioned exception is `SyncError`'s own companion object in `domain/SyncError.kt`: it offers named factories — `SyncError.notConfigured()` and `SyncError.hostKeyChanged()` — for the two conditions the app diagnoses without a library ever being involved. `work/` and `ui/` call those factories; they never call the `SyncError` constructor and never name a `SyncErrorCode` to build one.
 - No HTTP transport. SSH + git only.
 - No hardcoded user-facing strings in Compose or in notifications; everything through `res/values/strings.xml`.
 - JVM unit tests only. No instrumented UI tests; instrumented tests stay limited to the Keystore path. The tested surface is deliberately Android-free: pure classes plus fakes.
@@ -621,6 +622,7 @@ git commit -m "feat(android): item contract — ItemId, Item, ItemJson, FileNami
 - Produces:
   - `de.nereide.ablage.domain.SyncErrorCode` — enum `NO_NETWORK, HOST_UNREACHABLE, AUTH_FAILED, HOST_KEY_MISMATCH, REMOTE_REJECTED, NOT_CONFIGURED, LOCAL_CORRUPT, UNKNOWN`.
   - `de.nereide.ablage.domain.SyncError(val code: SyncErrorCode, val detail: String? = null)` — a data class.
+  - `SyncError.notConfigured(detail: String? = null): SyncError` and `SyncError.hostKeyChanged(detail: String? = null): SyncError` — companion factories. They are the only way code outside `domain/git` may produce a `SyncError`.
   - `de.nereide.ablage.domain.git.HostKeyMismatchException(val stored: String, val presented: String)`.
   - `de.nereide.ablage.domain.git.GitErrors.fromException(t: Throwable): SyncError` and `GitErrors.fromRejection(status: String, message: String?): SyncError`.
   - `de.nereide.ablage.ui.common.syncErrorRes(code: SyncErrorCode): Int` (a `@StringRes` id, usable from a notification) and `@Composable fun syncErrorText(error: SyncError): String`.
@@ -754,7 +756,27 @@ enum class SyncErrorCode {
  * exception: instances only ever leave `domain/git`, which is where the mapping
  * happens.
  */
-data class SyncError(val code: SyncErrorCode, val detail: String? = null)
+data class SyncError(val code: SyncErrorCode, val detail: String? = null) {
+
+    /**
+     * The two failures the app can diagnose on its own, with no library in sight:
+     * nothing configured, and a host key already known to have changed.
+     *
+     * They exist so the spec's rule — a `SyncError` is *produced only inside
+     * `domain/git`* — survives contact with `work/` and `ui/`, which must report
+     * both conditions but must never reach for the constructor or name a code.
+     * Everything else arrives from `GitErrors`, at the boundary.
+     */
+    companion object {
+        /** No remote URL, or no host key trusted yet. */
+        fun notConfigured(detail: String? = null): SyncError =
+            SyncError(SyncErrorCode.NOT_CONFIGURED, detail)
+
+        /** The pinned host key no longer matches; every push is blocked. */
+        fun hostKeyChanged(detail: String? = null): SyncError =
+            SyncError(SyncErrorCode.HOST_KEY_MISMATCH, detail)
+    }
+}
 ```
 
 - [ ] **Step 4: Write the JGit error boundary**
@@ -1332,8 +1354,8 @@ Settings are DataStore preferences, adapted from `~/Projects/strohhalm/app/src/m
 **Interfaces:**
 - Consumes: `PendingItems`, `OrphanCommitWriter` (Task 3); `de.nereide.ablage.domain.ssh.SshKeyStore`, `EncryptedSshKeyStore` (already in the tree).
 - Produces:
-  - `de.nereide.ablage.data.Settings(remoteUrl: String?, sizeWarnBytes: Long, pinnedHostKey: String?, verifiedAt: Long?, lastPushAt: Long?, lostIds: Set<String> = emptySet())` with `val isConfigured: Boolean` (`remoteUrl != null && pinnedHostKey != null`).
-  - `de.nereide.ablage.data.SettingsRepository(dataStore: DataStore<Preferences>)` — `val settings: Flow<Settings>`, `suspend fun current(): Settings`, `suspend fun setRemoteUrl(url: String?)`, `suspend fun setSizeWarnBytes(bytes: Long)`, `suspend fun pinHostKey(fingerprint: String)`, `suspend fun clearHostKey()`, `suspend fun setVerifiedAt(epochMillis: Long)`, `suspend fun setLastPushAt(epochMillis: Long)`, `suspend fun recordLoss(ids: Collection<String>)`, `suspend fun clearLoss()`; `SettingsRepository.DEFAULT_SIZE_WARN_BYTES: Long`.
+  - `de.nereide.ablage.data.Settings(remoteUrl: String?, sizeWarnBytes: Long, pinnedHostKey: String?, verifiedAt: Long?, lastPushAt: Long?, hostKeyChanged: Boolean = false, lostIds: Set<String> = emptySet())` with `val isConfigured: Boolean` (`remoteUrl != null && pinnedHostKey != null`).
+  - `de.nereide.ablage.data.SettingsRepository(dataStore: DataStore<Preferences>)` — `val settings: Flow<Settings>`, `suspend fun current(): Settings`, `suspend fun setRemoteUrl(url: String?)`, `suspend fun setSizeWarnBytes(bytes: Long)`, `suspend fun pinHostKey(fingerprint: String)`, `suspend fun clearHostKey()`, `suspend fun setVerifiedAt(epochMillis: Long)`, `suspend fun setLastPushAt(epochMillis: Long)`, `suspend fun setHostKeyChanged(changed: Boolean)`, `suspend fun recordLoss(ids: Collection<String>)`, `suspend fun clearLoss()`; `SettingsRepository.DEFAULT_SIZE_WARN_BYTES: Long`. `pinHostKey` and `clearHostKey` both clear `hostKeyChanged`.
   - `de.nereide.ablage.AppContainer` — `val settings: SettingsRepository`, `val keys: SshKeyStore`, `val gitDir: File`, `val applicationScope: CoroutineScope`, `fun openPendingItems(): PendingItems`; `DefaultAppContainer(context: Context)`.
   - `de.nereide.ablage.AblageApp.container: AppContainer`.
   - `de.nereide.ablage.ui.common.appContainer(): AppContainer` as a `CreationExtras` extension.
@@ -1397,6 +1419,7 @@ class SettingsRepositoryTest {
         assertNull(current.verifiedAt)
         assertNull(current.lastPushAt)
         assertEquals(25L * 1024 * 1024, current.sizeWarnBytes)
+        assertFalse(current.hostKeyChanged)
         assertFalse(current.isConfigured)
     }
 
@@ -1434,6 +1457,21 @@ class SettingsRepositoryTest {
 
         assertNull(settings.current().pinnedHostKey)
         assertNull(settings.current().verifiedAt)
+    }
+
+    @Test
+    fun `a host key change is remembered until a key is trusted or dropped`() = runTest {
+        settings.pinHostKey("SHA256:abc")
+        settings.setHostKeyChanged(true)
+        assertTrue("a background push found a different key", settings.current().hostKeyChanged)
+
+        settings.clearHostKey()
+        assertFalse("dropping the pin ends the block", settings.current().hostKeyChanged)
+
+        settings.pinHostKey("SHA256:abc")
+        settings.setHostKeyChanged(true)
+        settings.pinHostKey("SHA256:new")
+        assertFalse("trusting the new key ends the block", settings.current().hostKeyChanged)
     }
 
     @Test
@@ -1478,6 +1516,7 @@ package de.nereide.ablage.data
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -1499,6 +1538,12 @@ data class Settings(
     val pinnedHostKey: String?,
     val verifiedAt: Long?,
     val lastPushAt: Long?,
+    /**
+     * The remote presented a key other than [pinnedHostKey]. Persisted, because a
+     * change discovered by a background push must still be on the queue card when
+     * the user next opens Setup — hours later, in a new process.
+     */
+    val hostKeyChanged: Boolean = false,
     /** Items whose objects were lost when a corrupt store had to be reset. */
     val lostIds: Set<String> = emptySet(),
 ) {
@@ -1515,6 +1560,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             pinnedHostKey = prefs[KEY_PINNED_HOST_KEY],
             verifiedAt = prefs[KEY_VERIFIED_AT],
             lastPushAt = prefs[KEY_LAST_PUSH_AT],
+            hostKeyChanged = prefs[KEY_HOST_KEY_CHANGED] ?: false,
             lostIds = prefs[KEY_LOST_IDS].orEmpty(),
         )
     }
@@ -1533,18 +1579,43 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { prefs -> prefs[KEY_SIZE_WARN_BYTES] = bytes }
     }
 
+    /**
+     * Trusting a key — the first one or a replacement — also ends any host-key
+     * block: the user has just said which key is the right one.
+     */
     suspend fun pinHostKey(fingerprint: String) {
-        dataStore.edit { prefs -> prefs[KEY_PINNED_HOST_KEY] = fingerprint }
+        dataStore.edit { prefs ->
+            prefs[KEY_PINNED_HOST_KEY] = fingerprint
+            prefs.remove(KEY_HOST_KEY_CHANGED)
+        }
     }
 
     /**
      * Dropping the pinned key drops the verification with it. Keeping "verified
-     * on 3 August" next to "no host key" would be a screen that lies.
+     * on 3 August" next to "no host key" would be a screen that lies. The block
+     * goes too — there is no pin left to differ from.
      */
     suspend fun clearHostKey() {
         dataStore.edit { prefs ->
             prefs.remove(KEY_PINNED_HOST_KEY)
             prefs.remove(KEY_VERIFIED_AT)
+            prefs.remove(KEY_HOST_KEY_CHANGED)
+        }
+    }
+
+    /**
+     * Records that the remote presented a different host key, so every push is
+     * blocked until the new one is trusted.
+     *
+     * Persisted rather than held in a view model, because the discovery is made by
+     * `PushCycle` in a background worker: without this the queue card would say
+     * "idle" over a queue that cannot move, the status line would never say "host
+     * key changed!" on a freshly opened screen, and the failure notification's
+     * re-trust path would have nothing to act on.
+     */
+    suspend fun setHostKeyChanged(changed: Boolean) {
+        dataStore.edit { prefs ->
+            if (changed) prefs[KEY_HOST_KEY_CHANGED] = true else prefs.remove(KEY_HOST_KEY_CHANGED)
         }
     }
 
@@ -1580,6 +1651,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_PINNED_HOST_KEY = stringPreferencesKey("pinned_host_key")
         private val KEY_VERIFIED_AT = longPreferencesKey("verified_at")
         private val KEY_LAST_PUSH_AT = longPreferencesKey("last_push_at")
+        private val KEY_HOST_KEY_CHANGED = booleanPreferencesKey("host_key_changed")
         private val KEY_LOST_IDS = stringSetPreferencesKey("lost_ids")
     }
 }
@@ -1593,7 +1665,7 @@ cd ~/Projects/ablage/android && ./gradlew :app:testDebugUnitTest --rerun 2>&1 | 
 grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.data.SettingsRepositoryTest.xml
 ```
-Expected: `tests="6" skipped="0" failures="0" errors="0"`.
+Expected: `tests="7" skipped="0" failures="0" errors="0"`.
 
 - [ ] **Step 5: Write the container**
 
@@ -1746,11 +1818,11 @@ Why a process-wide object rather than an instance per push: JGit caches its `Ssh
 - Test: `android/app/src/test/java/de/nereide/ablage/domain/git/{PinnedHostKeysTest,RemoteProbeTest}.kt`
 
 **Interfaces:**
-- Consumes: `SyncError`, `SyncErrorCode`, `GitErrors`, `HostKeyMismatchException` (Task 2); `HostKeyVerifier`, `HostKeyDecision` (already in the tree); `SshTransport.install` (already in the tree).
+- Consumes: `SyncError`, `SyncErrorCode`, `GitErrors`, `HostKeyMismatchException` (Task 2); `HostKeyVerifier`, `HostKeyDecision`, `SshKeyStore` (already in the tree); `SshTransport.install` (already in the tree).
 - Produces:
   - `de.nereide.ablage.domain.git.PinnedHostKeys : ServerKeyDatabase` (an `object`) — `fun expect(pinned: String?, trustOnFirstUse: Boolean)`, `fun observed(): String?`, `fun rejection(): SyncError?`.
   - `PushOutcome.Rejected(val error: SyncError)` — replaces `Rejected(status, message)`.
-  - `de.nereide.ablage.domain.git.RemoteProbe(gitDir: File)` with `fun probe(remoteUrl: String, pinned: String?): ProbeResult`.
+  - `de.nereide.ablage.domain.git.RemoteProbe(gitDir: File, keys: SshKeyStore)` with `suspend fun probe(remoteUrl: String, pinned: String?): ProbeResult`. It installs the SSH transport itself — `keys.keyPair()` is a `suspend` function, which is why `probe` is one.
   - `de.nereide.ablage.domain.git.ProbeResult` — `Trusted(fingerprint: String)`, `FirstUse(fingerprint: String)`, `Failed(error: SyncError, fingerprint: String?)`.
   - `ReceivePackServer.hostKeyFingerprint(): String` (test harness).
 
@@ -1825,6 +1897,8 @@ class PinnedHostKeysTest {
 package de.nereide.ablage.domain.git
 
 import de.nereide.ablage.domain.SyncErrorCode
+import de.nereide.ablage.domain.ssh.SshKeyStore
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -1833,6 +1907,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 
 class RemoteProbeTest {
@@ -1842,6 +1917,7 @@ class RemoteProbeTest {
     private val server = ReceivePackServer(tmp)
     private lateinit var remote: File
     private lateinit var gitDir: File
+    private lateinit var keys: SshKeyStore
 
     // SshdEnvironment is a process-wide latch SshdEnvironmentTest asserts on; save
     // and restore instead of claiming the slot (the same trick as Strohhalm).
@@ -1862,7 +1938,11 @@ class RemoteProbeTest {
         // RSA: sshd 2.14 handles Ed25519 only through the net.i2p provider (the
         // app's real keys); JDK EdEC keys arrive in 2.15.
         val clientKey = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        SshTransport.install(clientKey, PinnedHostKeys)
+        // Deliberately no `SshTransport.install` here. Verify is normally the very
+        // first network operation on a fresh install, so the probe has to install
+        // the transport itself; installing it from the test would hide a probe that
+        // does not, and the bug would only show up on a real phone.
+        keys = FixedKeyStore(clientKey)
         gitDir = File(tmp.root, "phone.git")
     }
 
@@ -1873,27 +1953,27 @@ class RemoteProbeTest {
     }
 
     @Test
-    fun `an unpinned remote reports the fingerprint for the user to confirm`() {
-        val result = RemoteProbe(gitDir).probe(server.url(remote), pinned = null)
+    fun `an unpinned remote reports the fingerprint for the user to confirm`() = runBlocking {
+        val result = RemoteProbe(gitDir, keys).probe(server.url(remote), pinned = null)
         assertEquals(ProbeResult.FirstUse(server.hostKeyFingerprint()), result)
     }
 
     @Test
-    fun `the pinned remote verifies`() {
-        val result = RemoteProbe(gitDir).probe(server.url(remote), pinned = server.hostKeyFingerprint())
+    fun `the pinned remote verifies`() = runBlocking {
+        val result = RemoteProbe(gitDir, keys).probe(server.url(remote), pinned = server.hostKeyFingerprint())
         assertEquals(ProbeResult.Trusted(server.hostKeyFingerprint()), result)
     }
 
     @Test
-    fun `a changed host key fails with the mismatch, not with a network error`() {
-        val result = RemoteProbe(gitDir).probe(server.url(remote), pinned = "SHA256:notthisone")
+    fun `a changed host key fails with the mismatch, not with a network error`() = runBlocking {
+        val result = RemoteProbe(gitDir, keys).probe(server.url(remote), pinned = "SHA256:notthisone")
         assertTrue("got $result", result is ProbeResult.Failed)
         assertEquals(SyncErrorCode.HOST_KEY_MISMATCH, (result as ProbeResult.Failed).error.code)
     }
 
     @Test
-    fun `probing leaves no ref behind that could be mistaken for a pending item`() {
-        RemoteProbe(gitDir).probe(server.url(remote), pinned = null)
+    fun `probing leaves no ref behind that could be mistaken for a pending item`() = runBlocking {
+        RemoteProbe(gitDir, keys).probe(server.url(remote), pinned = null)
         OrphanCommitWriter(gitDir).use { writer -> assertTrue(writer.pendingIds().isEmpty()) }
         // Read the bare remote directly — it is a directory in this process's
         // temp folder. `git ls-remote ssh://git@127.0.0.1:<port>/…` would run the
@@ -1905,6 +1985,14 @@ class RemoteProbeTest {
             "git", "--git-dir=" + remote.absolutePath, "for-each-ref", "--format=%(refname)", "refs/heads",
         ).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
         assertTrue("the dry run must not create a branch:\n$heads", heads.isBlank())
+    }
+
+    /** The device's key pair without the Android Keystore behind it. */
+    private class FixedKeyStore(private val pair: KeyPair) : SshKeyStore {
+        override fun hasKey(): Boolean = true
+        override suspend fun keyPair(): KeyPair = pair
+        override suspend fun publicKeyLine(): String = "ssh-rsa AAAAtest ablage@test"
+        override suspend fun regenerate(): KeyPair = pair
     }
 }
 ```
@@ -2100,6 +2188,7 @@ class InboxPusher(private val gitDir: File) {
 package de.nereide.ablage.domain.git
 
 import de.nereide.ablage.domain.SyncError
+import de.nereide.ablage.domain.ssh.SshKeyStore
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.PersonIdent
@@ -2127,14 +2216,23 @@ sealed interface ProbeResult {
  * and being allowed to write to it are different permissions on every forge —
  * `git-receive-pack` is refused outright when the key may only read, and finding
  * that out now beats finding it out after the first share.
+ *
+ * It takes the [keys] because it installs the SSH transport itself. Verify is the
+ * first network operation on a fresh install — before any push has ever run — so
+ * there is nothing else to have installed it. Without this JGit falls back to its
+ * default `SshSessionFactory`, which knows neither this device's key nor
+ * [PinnedHostKeys]: the user taps Verify and gets an authentication error, and the
+ * fingerprint dialog they came for never appears.
  */
-class RemoteProbe(private val gitDir: File) {
+class RemoteProbe(private val gitDir: File, private val keys: SshKeyStore) {
 
-    fun probe(remoteUrl: String, pinned: String?): ProbeResult {
-        // trustOnFirstUse: this is the one operation whose purpose is to learn the
-        // key. A mismatch against an existing pin is still refused.
-        PinnedHostKeys.expect(pinned = pinned, trustOnFirstUse = true)
+    suspend fun probe(remoteUrl: String, pinned: String?): ProbeResult {
         return try {
+            // trustOnFirstUse: this is the one operation whose purpose is to learn
+            // the key. A mismatch against an existing pin is still refused.
+            // `expect` first, because it clears what the previous connection saw.
+            PinnedHostKeys.expect(pinned = pinned, trustOnFirstUse = true)
+            SshTransport.install(keys.keyPair(), PinnedHostKeys)
             FileRepositoryBuilder().setGitDir(gitDir).setBare().build().also {
                 if (!it.objectDatabase.exists()) it.create(true)
             }.use { repo ->
@@ -2261,7 +2359,7 @@ Crash safety, restated because the loop encodes it: an item is durable once `wri
 - Test: `android/app/src/test/java/de/nereide/ablage/work/{FakePendingItems,RecordingPushEvents,PushCycleTest}.kt`
 
 **Interfaces:**
-- Consumes: `PendingItems`, `StreamSource` (Task 3); `PushOutcome` (Task 5); `SettingsRepository`, `Settings` (Task 4); `SyncError`, `SyncErrorCode` (Task 2).
+- Consumes: `PendingItems`, `StreamSource` (Task 3); `PushOutcome` (Task 5); `SettingsRepository` — including `setHostKeyChanged` — and `Settings` (Task 4); `SyncError` with its `notConfigured()` factory, and `SyncErrorCode` (Task 2). `work/` never calls the `SyncError` constructor.
 - Produces:
   - `de.nereide.ablage.work.PushEvents` — `fun pushed(id: String, subject: String?)`, `fun failed(id: String, error: SyncError)`, `fun pending(count: Int)`, `fun setupRequired(count: Int)`.
   - `de.nereide.ablage.work.CycleResult(pushed: Int, failed: Int, remaining: Int, blocked: SyncError?)`.
@@ -2355,6 +2453,7 @@ import de.nereide.ablage.domain.SyncErrorCode
 import de.nereide.ablage.domain.git.PushOutcome
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -2400,6 +2499,7 @@ class PushCycleTest {
         assertEquals(listOf(0), events.pendingCounts)
         assertEquals(CycleResult(pushed = 2, failed = 0, remaining = 0, blocked = null), result)
         assertEquals(1_700_000_000_000, settings.current().lastPushAt)
+        assertFalse("a clean cycle records no host-key block", settings.current().hostKeyChanged)
     }
 
     @Test
@@ -2459,6 +2559,10 @@ class PushCycleTest {
         assertEquals(2, result.remaining)
         assertTrue(pending.forgotten.isEmpty())
         assertEquals("nothing was forgotten, so nothing is pruned", 0, pending.prunes)
+        assertTrue(
+            "the block must be persisted, or Setup never learns of it",
+            settings.current().hostKeyChanged,
+        )
     }
 
     @Test
@@ -2473,6 +2577,7 @@ class PushCycleTest {
         assertEquals(SyncErrorCode.NOT_CONFIGURED, result.blocked?.code)
         assertEquals(1, result.remaining)
         assertNull(settings.current().lastPushAt)
+        assertFalse("not configured is not a host-key change", settings.current().hostKeyChanged)
     }
 
     @Test
@@ -2595,7 +2700,10 @@ class PushCycle(
                 pushed = 0,
                 failed = 0,
                 remaining = ids.size,
-                blocked = SyncError(SyncErrorCode.NOT_CONFIGURED),
+                // The factory, not the constructor: a SyncError is produced only
+                // inside domain/git, and this is the sanctioned way for work/ to
+                // name the one condition it diagnoses on its own.
+                blocked = SyncError.notConfigured(),
             )
         }
 
@@ -2623,6 +2731,14 @@ class PushCycle(
                     if (outcome.error.code == SyncErrorCode.HOST_KEY_MISMATCH) {
                         // Every item would fail the same way, and each failure would
                         // be another notification. Stop and let the user re-trust.
+                        //
+                        // Persist it: this cycle runs in a background worker, and the
+                        // block outlives it. Without the flag the queue card would say
+                        // "idle" over a queue that cannot move, Setup's status line
+                        // would never say "host key changed!" on a screen opened later,
+                        // and the failure notification's re-trust path would have
+                        // nothing to act on.
+                        settings.setHostKeyChanged(true)
                         blocked = outcome.error
                         break
                     }
@@ -2672,6 +2788,7 @@ The four notification kinds from the spec, in one group with a summary and two c
 - Produces:
   - `de.nereide.ablage.work.NotificationIds` — `const val SUMMARY: Int`, `PENDING: Int`, `SETUP: Int`, `LOST: Int`, `fun forItem(id: String): Int`.
   - `de.nereide.ablage.work.PushNotifier(context: Context) : PushEvents` — plus `fun ensureChannels()`, `fun ongoing(count: Int): android.app.Notification` and `fun lost(ids: List<String>)`.
+  - `PushNotifier.EXTRA_RETRUST_HOST_KEY: String` — a boolean extra on the Setup intent of a host-key-mismatch notification. `MainActivity` (Task 9) answers it with `SetupViewModel.retrustHostKey()`, which is the spec's "the failure notification offers re-trust, which opens Setup at the confirmation dialog".
   - `de.nereide.ablage.domain.git.LocalStoreRecovery` — `fun reset(gitDir: File): List<String>`.
   - `de.nereide.ablage.work.PushWorker` — `PushWorker.enqueue(context: Context)`, `PushWorker.UNIQUE_NAME`, `PushWorker.KEY_PROGRESS_ID`, and an overridden `getForegroundInfo()`.
   - `de.nereide.ablage.work.PushRunState` — `Idle`, `Pushing(id: String?)`, `WaitingForNetwork`.
@@ -2926,6 +3043,7 @@ Append inside `<resources>` in `android/app/src/main/res/values/strings.xml`:
     <string name="notification_pushed_title">Pushed</string>
     <string name="notification_failed_title">Not pushed</string>
     <string name="notification_retry">Retry</string>
+    <string name="notification_retrust">Trust the new host key</string>
     <plurals name="notification_pending">
         <item quantity="one">%d item pending</item>
         <item quantity="other">%d items pending</item>
@@ -2972,6 +3090,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import de.nereide.ablage.R
 import de.nereide.ablage.domain.SyncError
+import de.nereide.ablage.domain.SyncErrorCode
 import de.nereide.ablage.ui.common.syncErrorRes
 import de.nereide.ablage.ui.setup.MainActivity
 
@@ -3024,20 +3143,34 @@ class PushNotifier(private val context: Context) : PushEvents {
         postSummary()
     }
 
+    /**
+     * A changed host key is the one failure Retry cannot mend: every push stays
+     * blocked until the new key is trusted, so retrying would only produce the same
+     * notification again. That case offers re-trust instead, and both the action and
+     * the body of the notification open Setup with [EXTRA_RETRUST_HOST_KEY] — which
+     * drops the old pin and re-probes, so the fingerprint dialog is on screen when
+     * the user arrives. Every other failure keeps Retry.
+     */
     override fun failed(id: String, error: SyncError) {
-        post(
-            NotificationIds.forItem(id),
-            NotificationCompat.Builder(context, CHANNEL_RESULTS)
-                .setContentTitle(context.getString(R.string.notification_failed_title))
-                .setContentText(context.getString(syncErrorRes(error.code)))
-                .setStyle(NotificationCompat.BigTextStyle().bigText(bigTextOf(error)))
-                .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setAutoCancel(true)
-                .setContentIntent(openSetup())
-                .addAction(0, context.getString(R.string.notification_retry), retry())
-                .setGroup(GROUP)
-                .build(),
-        )
+        val hostKeyChanged = error.code == SyncErrorCode.HOST_KEY_MISMATCH
+        val builder = NotificationCompat.Builder(context, CHANNEL_RESULTS)
+            .setContentTitle(context.getString(R.string.notification_failed_title))
+            .setContentText(context.getString(syncErrorRes(error.code)))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigTextOf(error)))
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setAutoCancel(true)
+            .setContentIntent(openSetup(retrustHostKey = hostKeyChanged))
+            .setGroup(GROUP)
+        if (hostKeyChanged) {
+            builder.addAction(
+                0,
+                context.getString(R.string.notification_retrust),
+                openSetup(retrustHostKey = true),
+            )
+        } else {
+            builder.addAction(0, context.getString(R.string.notification_retry), retry())
+        }
+        post(NotificationIds.forItem(id), builder.build())
         postSummary()
     }
 
@@ -3142,26 +3275,44 @@ class PushNotifier(private val context: Context) : PushEvents {
         }
     }
 
-    private fun openSetup(): PendingIntent =
+    /**
+     * Distinct request codes for the two variants, deliberately: an immutable
+     * PendingIntent reused under the same request code keeps the extras it was
+     * first created with, so a plain "open Setup" intent would swallow the re-trust
+     * one (or the other way round) for the life of the process.
+     */
+    private fun openSetup(retrustHostKey: Boolean = false): PendingIntent =
         PendingIntent.getActivity(
             context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            if (retrustHostKey) REQUEST_RETRUST else REQUEST_OPEN_SETUP,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(EXTRA_RETRUST_HOST_KEY, retrustHostKey),
             PendingIntent.FLAG_IMMUTABLE,
         )
 
     private fun retry(): PendingIntent =
         PendingIntent.getBroadcast(
             context,
-            1,
+            REQUEST_RETRY,
             Intent(context, RetryReceiver::class.java).setAction(RetryReceiver.ACTION_RETRY),
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    private companion object {
-        const val CHANNEL_RESULTS = "results"
-        const val CHANNEL_PENDING = "pending"
-        const val GROUP = "ablage"
+    companion object {
+        /**
+         * Boolean extra on the Setup intent of a host-key-mismatch notification.
+         * `MainActivity` answers it by calling `SetupViewModel.retrustHostKey()`.
+         */
+        const val EXTRA_RETRUST_HOST_KEY = "de.nereide.ablage.extra.RETRUST_HOST_KEY"
+
+        private const val CHANNEL_RESULTS = "results"
+        private const val CHANNEL_PENDING = "pending"
+        private const val GROUP = "ablage"
+
+        private const val REQUEST_OPEN_SETUP = 0
+        private const val REQUEST_RETRY = 1
+        private const val REQUEST_RETRUST = 2
     }
 }
 ```
@@ -4385,7 +4536,7 @@ The launcher screen. Its first element is the queue card, because trust comes fr
 - Test: `android/app/src/test/java/de/nereide/ablage/domain/KeySetupLinksTest.kt`, `android/app/src/test/java/de/nereide/ablage/ui/setup/{FakeSshKeyStore,SetupViewModelTest}.kt`
 
 **Interfaces:**
-- Consumes: `SettingsRepository`, `Settings` (Task 4); `PendingItems` (Task 3); `PushRunState`, `PushStatusSource`, `PushWorker.enqueue` (Task 7); `RemoteProbe`, `ProbeResult` (Task 5); `SshKeyStore` (in the tree); `SyncError`, `syncErrorText` (Task 2).
+- Consumes: `SettingsRepository` — including `setHostKeyChanged` — and `Settings`, including `Settings.hostKeyChanged` (Task 4); `PendingItems` (Task 3); `PushRunState`, `PushStatusSource`, `PushWorker.enqueue`, `PushNotifier.EXTRA_RETRUST_HOST_KEY` (Task 7); `RemoteProbe(gitDir, keys)` with its `suspend fun probe`, and `ProbeResult` (Task 5); `SshKeyStore` (in the tree); `SyncError` with its `notConfigured()` and `hostKeyChanged()` factories, and `syncErrorText` (Task 2). `ui/` never calls the `SyncError` constructor.
 - Produces:
   - `de.nereide.ablage.domain.KeySetupLinks.forRemoteUrl(url: String): String?` and `KeySetupLinks.hostOf(url: String): String?`.
   - `de.nereide.ablage.ui.setup.Verification` — `Unverified`, `Verified(at: Long)`, `HostKeyChanged`.
@@ -4612,7 +4763,22 @@ class SetupViewModelTest {
 
         assertEquals(Verification.HostKeyChanged, model.state.value.verification)
         assertEquals(SyncErrorCode.HOST_KEY_MISMATCH, model.state.value.blocked?.code)
+        assertTrue("the block must outlive this screen", settings.current().hostKeyChanged)
     }
+
+    @Test
+    fun `a host key change found by a background push is on the card before any Verify`() =
+        runTest(dispatcher) {
+            settings.setRemoteUrl("ssh://git@code.nereide.de/u/r.git")
+            settings.pinHostKey("SHA256:old")
+            settings.setHostKeyChanged(true)
+
+            val model = viewModel()
+
+            assertEquals(Verification.HostKeyChanged, model.state.value.verification)
+            assertEquals(SyncErrorCode.HOST_KEY_MISMATCH, model.state.value.blocked?.code)
+            assertTrue("nothing was probed; this came out of settings", probedWith.isEmpty())
+        }
 
     @Test
     fun `re-trusting drops the old key and probes again for confirmation`() = runTest(dispatcher) {
@@ -4621,12 +4787,16 @@ class SetupViewModelTest {
         val model = viewModel()
         probeResult = ProbeResult.FirstUse("SHA256:new")
 
+        settings.setHostKeyChanged(true)
+
         model.retrustHostKey()
 
         assertEquals(listOf("ssh://git@code.nereide.de/u/r.git" to null), probedWith)
         assertEquals("SHA256:new", model.state.value.confirmFingerprint)
+        assertFalse("dropping the pin ends the block", settings.current().hostKeyChanged)
         model.confirmHostKey()
         assertEquals("SHA256:new", settings.current().pinnedHostKey)
+        assertNull("nothing blocks pushing now", model.state.value.blocked)
     }
 
     @Test
@@ -4820,8 +4990,12 @@ class SetupViewModel(
                     sizeWarnBytes = current.sizeWarnBytes,
                     lastPushAt = current.lastPushAt,
                     verification = when {
-                        _state.value.verification is Verification.HostKeyChanged ->
-                            Verification.HostKeyChanged
+                        // Read from settings, not from the state we are replacing: a
+                        // host-key change found by a background push must show on a
+                        // screen opened hours later, in a process that has never run
+                        // Verify. `pinHostKey`/`clearHostKey` clear the flag, so
+                        // re-trusting is what takes this status line down.
+                        current.hostKeyChanged -> Verification.HostKeyChanged
                         current.verifiedAt != null -> Verification.Verified(current.verifiedAt)
                         else -> Verification.Unverified
                     },
@@ -4887,6 +5061,11 @@ class SetupViewModel(
 
                 is ProbeResult.Failed -> {
                     val changed = result.error.code == SyncErrorCode.HOST_KEY_MISMATCH
+                    // Persisted for the same reason the push cycle persists it: the
+                    // block outlives this screen. The settings collector then reports
+                    // it back, which is what keeps a Verify here and a discovery in
+                    // the background saying exactly the same thing.
+                    if (changed) settings.setHostKeyChanged(true)
                     _state.value = _state.value.copy(
                         verifying = false,
                         error = result.error,
@@ -4934,11 +5113,15 @@ class SetupViewModel(
         }
     }
 
+    /**
+     * The factories, never the constructor: a `SyncError` is produced only inside
+     * `domain/git`, and these two named cases on the companion are the sanctioned
+     * way for `ui/` to say "nothing can be pushed, and here is why".
+     */
     private fun SetupState.withBlock(isConfigured: Boolean): SetupState = copy(
         blocked = when {
-            verification is Verification.HostKeyChanged ->
-                SyncError(SyncErrorCode.HOST_KEY_MISMATCH)
-            !isConfigured -> SyncError(SyncErrorCode.NOT_CONFIGURED)
+            verification is Verification.HostKeyChanged -> SyncError.hostKeyChanged()
+            !isConfigured -> SyncError.notConfigured()
             else -> null
         }
     )
@@ -4954,7 +5137,7 @@ grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.ui.setup.SetupViewModelTest.xml \
   app/build/test-results/testDebugUnitTest/TEST-de.nereide.ablage.domain.KeySetupLinksTest.xml
 ```
-Expected: `SetupViewModelTest` `tests="13"` and `KeySetupLinksTest` `tests="5"`, both `failures="0" errors="0"`.
+Expected: `SetupViewModelTest` `tests="14"` and `KeySetupLinksTest` `tests="5"`, both `failures="0" errors="0"`.
 
 - [ ] **Step 6: Replace the spike strings with the real ones**
 
@@ -5196,9 +5379,11 @@ private fun verificationText(state: SetupState): String = when (val verification
 }
 ```
 
-- [ ] **Step 8: Replace the spike activity, and ask for the notification permission**
+- [ ] **Step 8: Replace the spike activity, ask for the notification permission, and answer the re-trust intent**
 
 The manifest has declared `POST_NOTIFICATIONS` since the spike, but on API 33+ a declaration grants nothing: the permission starts denied, `NotificationManagerCompat.notify` silently drops everything, and every notification the spec asks for — "Pushed", the failure with Retry, the ongoing "n items pending", "Set up Ablage to push n pending items" — never appears. Setup is the right place to ask: it is the launcher screen, and the request is made once, on its first composition.
+
+The activity also closes the spec's re-trust loop: the host-key failure notification opens Setup with `PushNotifier.EXTRA_RETRUST_HOST_KEY`, and the activity answers it with `retrustHostKey()` so the user lands on the confirmation dialog rather than on a screen with a button they have to find.
 
 ```kotlin
 // android/app/src/main/java/de/nereide/ablage/ui/setup/MainActivity.kt
@@ -5233,11 +5418,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import de.nereide.ablage.R
 import de.nereide.ablage.ui.common.appContainer
+import de.nereide.ablage.work.PushNotifier
 import de.nereide.ablage.work.PushWorker
 import kotlinx.coroutines.launch
 
 /** The launcher activity: Setup and status, the app's only full screen. */
 class MainActivity : ComponentActivity() {
+
+    private lateinit var model: SetupViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -5255,13 +5443,15 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val model = ViewModelProvider(this, factory)[SetupViewModel::class.java]
+        model = ViewModelProvider(this, factory)[SetupViewModel::class.java]
 
         // The queue moves while the app is in the background — a share saved from
         // another app, a push finishing. Re-read on every resume.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) { model.refresh() }
         }
+
+        handleIntent(intent)
 
         setContent {
             MaterialTheme {
@@ -5288,6 +5478,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * The notification's intent carries `FLAG_ACTIVITY_CLEAR_TOP`, so when Setup is
+     * already on the back stack the tap arrives here rather than through `onCreate`.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /**
+     * The spec's re-trust path: the host-key failure notification opens Setup at the
+     * confirmation dialog. [SetupViewModel.retrustHostKey] drops the old pin and
+     * probes again, so the new fingerprint is on screen when the user arrives.
+     *
+     * The extra is consumed as it is read: without that, a rotation would replay the
+     * same intent and start a second probe.
+     */
+    private fun handleIntent(intent: Intent) {
+        if (!intent.getBooleanExtra(PushNotifier.EXTRA_RETRUST_HOST_KEY, false)) return
+        intent.removeExtra(PushNotifier.EXTRA_RETRUST_HOST_KEY)
+        model.retrustHostKey()
     }
 }
 
@@ -5324,7 +5538,7 @@ In `android/app/src/main/java/de/nereide/ablage/AppContainer.kt`, add to the int
 ```
 to `DefaultAppContainer`:
 ```kotlin
-    override val probe: RemoteProbe by lazy { RemoteProbe(gitDir) }
+    override val probe: RemoteProbe by lazy { RemoteProbe(gitDir, keys) }
 ```
 and the import `import de.nereide.ablage.domain.git.RemoteProbe`.
 
@@ -5479,7 +5693,8 @@ Run this checklist against the plan before executing it.
 | queue status card: count, last push, state, Push now | 9 |
 | explanation block, remote field, key + copy + forge link | 9 |
 | Verify: connect, TOFU dialog, dry-run push | 5 (probe) + 9 (dialog) |
-| status line unverified / verified / host key changed | 9 |
+| status line unverified / verified / host key changed | 9 (`Verification`), fed by the persisted `Settings.hostKeyChanged` from 4 |
+| a changed host key blocks pushing; the failure notification offers re-trust, which opens Setup at the confirmation dialog | 6 (`PushCycle` persists `setHostKeyChanged(true)` and stops the queue) + 7 (`PushNotifier.failed` offers re-trust instead of Retry, via `EXTRA_RETRUST_HOST_KEY`) + 9 (`MainActivity.handleIntent` → `SetupViewModel.retrustHostKey`) |
 | size threshold, default 25 MB | 4 (default) + 8 (warning) + 9 (control) |
 | kept-from-the-spike names, one signature change | 3 |
 | spike-only code deleted | 5 (`LoggingHostKeys`) + 9 (UI, prefs, strings) |
@@ -5490,9 +5705,14 @@ Run this checklist against the plan before executing it.
 | release: `versionName=0.2.0`, existing key, Obtainium | 10 |
 | non-goals | nothing implements them; no task adds a picker, an item view, editing, or a second remote |
 
-**Placeholder scan.** No "TBD", no "add error handling", no "similar to Task N", no test described without its code. Every code step carries the code it asks for.
+**Placeholder scan.** Nothing deferred to later, no step that only says what to do without showing how, no step that points at a neighbouring task instead of repeating its code, no test described without its code. Every code step carries the code it asks for.
 
-**Type consistency.** The names used across tasks, defined once: `PendingItems.writeItem/pendingIds/subject/forget/prune`, `StreamSource(length, open)`, `PushOutcome.{Pushed, AlreadyThere, Rejected(error)}`, `SyncError(code, detail)`, `SyncErrorCode.*`, `Settings.isConfigured`, `SettingsRepository.{settings, current, setRemoteUrl, setSizeWarnBytes, pinHostKey, clearHostKey, setVerifiedAt, setLastPushAt, DEFAULT_SIZE_WARN_BYTES}`, `PushEvents.{pushed, failed, pending, setupRequired}`, `CycleResult(pushed, failed, remaining, blocked)`, `PushRunState.{Idle, Pushing, WaitingForNetwork}`, `PushWorker.{UNIQUE_NAME, KEY_PROGRESS_ID, enqueue}`, `ProbeResult.{Trusted, FirstUse, Failed}`, `PinnedHostKeys.{expect, observed, rejection}`, `ItemId.{value, createdAt, relativeDir, generate, parse}`, `Item.{create, isValid, commitSubject, firstUrl}`, `ItemJson.render`, `FileNaming.{fileName, extensionForMime}`, `syncErrorRes` / `syncErrorText`, `AppContainer.{settings, keys, gitDir, applicationScope, openPendingItems, notifier, pusher, pushStatus, probe}`, `SettingsRepository.{recordLoss, clearLoss}` with `Settings.lostIds`, `LocalStoreRecovery.reset`, `NotificationIds.LOST`, `PushNotifier.{ensureChannels, ongoing, lost}`, `ContentSource.{describe, open, thumbnail}` with `SharePreview.thumbnail`, `SetupState.lostIds` and `SetupViewModel.dismissLoss` (rendered by `SetupScreen`'s `onDismissLoss`).
+**Deliberate departures from the spec's wording.** Two, both recorded here rather than left to be rediscovered:
+
+- The spec calls `domain/SyncError` a "sealed hierarchy of failure causes". The plan makes it a `data class SyncError(code: SyncErrorCode, detail: String?)` over an enum — Strohhalm's proven pattern, and the reason `ui/common/SyncErrorText` can guarantee at compile time that every code has a string (an exhaustive `when` over the enum). A sealed hierarchy would spread that mapping over as many subclasses and give up the guarantee. The *rule* the spec attaches to `SyncError` — produced only inside `domain/git`, never carrying a library exception — is kept verbatim in Global Constraints and enforced by the `notConfigured()` / `hostKeyChanged()` factories, which are the only construction sites outside `domain/git`.
+- The spec's "Verify: connect → host-key confirmation → dry-run push" says nothing about who installs the SSH transport. `RemoteProbe` takes the `SshKeyStore` and installs it itself, because Verify is the first network operation on a fresh install and nothing else has run yet.
+
+**Type consistency.** The names used across tasks, defined once: `PendingItems.writeItem/pendingIds/subject/forget/prune`, `StreamSource(length, open)`, `PushOutcome.{Pushed, AlreadyThere, Rejected(error)}`, `SyncError(code, detail)` with `SyncError.{notConfigured, hostKeyChanged}`, `SyncErrorCode.*`, `Settings.isConfigured`, `SettingsRepository.{settings, current, setRemoteUrl, setSizeWarnBytes, pinHostKey, clearHostKey, setVerifiedAt, setLastPushAt, setHostKeyChanged, DEFAULT_SIZE_WARN_BYTES}` with `Settings.hostKeyChanged`, `PushEvents.{pushed, failed, pending, setupRequired}`, `CycleResult(pushed, failed, remaining, blocked)`, `PushRunState.{Idle, Pushing, WaitingForNetwork}`, `PushWorker.{UNIQUE_NAME, KEY_PROGRESS_ID, enqueue}`, `ProbeResult.{Trusted, FirstUse, Failed}`, `RemoteProbe(gitDir, keys).probe` (a `suspend fun`), `PinnedHostKeys.{expect, observed, rejection}`, `PushNotifier.EXTRA_RETRUST_HOST_KEY` (read by `MainActivity.handleIntent`, acted on by `SetupViewModel.retrustHostKey`), `ItemId.{value, createdAt, relativeDir, generate, parse}`, `Item.{create, isValid, commitSubject, firstUrl}`, `ItemJson.render`, `FileNaming.{fileName, extensionForMime}`, `syncErrorRes` / `syncErrorText`, `AppContainer.{settings, keys, gitDir, applicationScope, openPendingItems, notifier, pusher, pushStatus, probe}`, `SettingsRepository.{recordLoss, clearLoss}` with `Settings.lostIds`, `LocalStoreRecovery.reset`, `NotificationIds.LOST`, `PushNotifier.{ensureChannels, ongoing, lost}`, `ContentSource.{describe, open, thumbnail}` with `SharePreview.thumbnail`, `SetupState.lostIds` and `SetupViewModel.dismissLoss` (rendered by `SetupScreen`'s `onDismissLoss`).
 
 ## Execution Handoff
 
