@@ -8,4 +8,12 @@
     <string name="spike_default_remote">ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git</string>
     <string name="spike_push">Push a test item</string>
     <string name="spike_idle">Idle</string>
+    <string name="error_no_network">No network. Ablage will push as soon as there is one.</string>
+    <string name="error_host_unreachable">The server could not be reached.</string>
+    <string name="error_auth_failed">The server refused this device\'s key. Add it under Setup.</string>
+    <string name="error_host_key_mismatch">The server\'s host key changed. Nothing is pushed until you confirm the new one.</string>
+    <string name="error_remote_rejected">The server rejected the item.</string>
+    <string name="error_not_configured">Ablage is not set up yet.</string>
+    <string name="error_local_corrupt">The local store could not be read.</string>
+    <string name="error_unknown">The push failed.</string>
 </resources>
