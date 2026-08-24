@@ -136,6 +136,8 @@ dependencies {
     implementation(libs.eddsa)
 
     testImplementation(libs.junit)
+    // The real org.json for tests; the platform's is a throwing stub in unit tests.
+    testImplementation(libs.org.json)
     testImplementation(libs.jgit)
     testImplementation(libs.jgit.ssh.apache)
     testImplementation(libs.sshd.osgi)
