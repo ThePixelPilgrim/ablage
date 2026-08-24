@@ -29,11 +29,11 @@ import de.nereide.ablage.domain.git.LoggingHostKeys
 import de.nereide.ablage.domain.git.OrphanCommitWriter
 import de.nereide.ablage.domain.git.PushOutcome
 import de.nereide.ablage.domain.git.SshTransport
+import de.nereide.ablage.domain.git.StreamSource
 import de.nereide.ablage.domain.ssh.EncryptedSshKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.eclipse.jgit.lib.PersonIdent
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -109,8 +109,14 @@ class MainActivity : ComponentActivity() {
         OrphanCommitWriter(gitDir).use { writer ->
             writer.writeItem(
                 id = id,
-                files = mapOf("item.json" to json.toByteArray(), "files/01-hello.txt" to "hello from the phone\n".toByteArray()),
-                author = PersonIdent("Ablage", "ablage@${android.os.Build.MODEL}"),
+                files = mapOf(
+                    "item.json" to StreamSource(json.toByteArray().size.toLong()) {
+                        json.toByteArray().inputStream()
+                    },
+                    "files/01-hello.txt" to StreamSource("hello from the phone\n".toByteArray().size.toLong()) {
+                        "hello from the phone\n".toByteArray().inputStream()
+                    },
+                ),
                 message = "ablage: $id spike push from ${android.os.Build.MODEL}",
             )
             val outcome = InboxPusher(gitDir).push(remote, id)

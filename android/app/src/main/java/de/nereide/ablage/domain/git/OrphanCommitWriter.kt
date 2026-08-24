@@ -1,5 +1,6 @@
 package de.nereide.ablage.domain.git
 
+import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.FileMode
@@ -9,8 +10,10 @@ import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.lib.TreeFormatter
+import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import java.io.File
+import java.util.Date
 import java.util.TreeMap
 
 /**
@@ -18,53 +21,87 @@ import java.util.TreeMap
  * no working tree, no index, no knowledge of the remote. The commit is kept under
  * `refs/pending/<id>` until [InboxPusher] has pushed it and the caller [forget]s it.
  */
-class OrphanCommitWriter(gitDir: File) : AutoCloseable {
+class OrphanCommitWriter(
+    gitDir: File,
+    private val author: PersonIdent = PersonIdent("Ablage", "ablage@android"),
+) : PendingItems {
 
     private val repo: Repository = FileRepositoryBuilder().setGitDir(gitDir).setBare().build().also {
         if (!it.objectDatabase.exists()) it.create(true)
     }
 
     /**
-     * @param files paths relative to the item directory (`item.json`, `files/01-x.jpg`)
-     *   with their bytes. Streams are the caller's problem; the app reads each content
-     *   URI into a temp file or memory before calling this.
+     * @param files paths relative to the item directory (`item.json`,
+     *   `files/01-x.jpg`) with a factory for their bytes. Each stream is opened
+     *   once, streamed straight into the object database and closed, so the
+     *   largest thing in memory is JGit's buffer, not the file.
      */
-    fun writeItem(id: String, files: Map<String, ByteArray>, author: PersonIdent, message: String): ObjectId {
+    override fun writeItem(id: String, files: Map<String, StreamSource>, message: String): String {
         require(files.containsKey("item.json")) { "an item needs item.json" }
         val itemDir = "items/${id.substring(0, 4)}/${id.substring(4, 6)}/$id"
         repo.newObjectInserter().use { ins ->
             val root = Node()
-            for ((rel, bytes) in files) {
-                val blob = ins.insert(Constants.OBJ_BLOB, bytes)
+            for ((rel, source) in files) {
+                val blob = source.open().use { stream ->
+                    ins.insert(Constants.OBJ_BLOB, source.length, stream)
+                }
                 root.put("$itemDir/$rel".split('/'), blob)
             }
             val tree = root.insert(ins)
-            val commit = CommitBuilder().apply {
-                setTreeId(tree)
-                setAuthor(author)
-                setCommitter(author)
-                setMessage(message)
-            }
+            // Not `CommitBuilder().apply { setAuthor(author) ... }`: CommitBuilder
+            // exposes its own `author`/`committer` bean properties, and inside
+            // `apply`'s receiver scope an unqualified `author` resolves to
+            // *that* property (a getAuthor()/setAuthor() round trip), shadowing
+            // this class's `author` field — the commit would end up with a null
+            // author. Calling the setters on an explicit receiver avoids it.
+            val commit = CommitBuilder()
+            commit.setTreeId(tree)
+            commit.setAuthor(author)
+            commit.setCommitter(author)
+            commit.setMessage(message)
             val commitId = ins.insert(commit)
             ins.flush()
             val update = repo.updateRef(pendingRef(id))
             update.setNewObjectId(commitId)
             update.isForceUpdate = true
             when (val result = update.update()) {
-                RefUpdate.Result.NEW, RefUpdate.Result.FORCED, RefUpdate.Result.FAST_FORWARD, RefUpdate.Result.NO_CHANGE -> Unit
+                RefUpdate.Result.NEW, RefUpdate.Result.FORCED,
+                RefUpdate.Result.FAST_FORWARD, RefUpdate.Result.NO_CHANGE -> Unit
                 else -> error("could not record pending item $id: $result")
             }
-            return commitId
+            return commitId.name
         }
     }
 
-    fun pendingIds(): List<String> =
+    override fun pendingIds(): List<String> =
         repo.refDatabase.getRefsByPrefix(PENDING_PREFIX).map { it.name.removePrefix(PENDING_PREFIX) }.sorted()
 
-    fun forget(id: String) {
+    override fun subject(id: String): String? {
+        val ref = repo.exactRef(pendingRef(id)) ?: return null
+        return RevWalk(repo).use { walk -> walk.parseCommit(ref.objectId).shortMessage }
+    }
+
+    override fun forget(id: String) {
         val update = repo.updateRef(pendingRef(id))
         update.isForceUpdate = true
         update.delete()
+    }
+
+    /**
+     * Unreachable objects normally survive for two weeks; here they are the
+     * bytes of an item that has just been accepted by the remote, and keeping
+     * them would make the app's storage grow with every share forever.
+     */
+    override fun prune() {
+        // setExpire only. JGit 6.10.1's public GarbageCollectCommand offers
+        // setProgressMonitor, setExpire, setAggressive, setPackKeptObjects,
+        // setPreserveOldPacks, setPrunePreserved and call() — there is no
+        // setPackExpire; that setter lives on the internal
+        // org.eclipse.jgit.internal.storage.file.GC and calling it here would not
+        // compile. Loose objects are all this repository ever accumulates (one
+        // insert per share, never a fetch), so the loose expire is the one that
+        // matters.
+        Git(repo).gc().setExpire(Date()).call()
     }
 
     override fun close() = repo.close()
