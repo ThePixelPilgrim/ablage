@@ -1,5 +1,7 @@
 package de.nereide.ablage.domain.git
 
+import org.apache.sshd.common.config.keys.KeyUtils
+import org.apache.sshd.common.digest.BuiltinDigests
 import org.apache.sshd.server.Environment
 import org.apache.sshd.server.ExitCallback
 import org.apache.sshd.server.SshServer
@@ -38,6 +40,10 @@ class ReceivePackServer(private val tmp: TemporaryFolder) {
     }
 
     fun url(repo: File): String = "ssh://git@127.0.0.1:${server.port}${repo.absolutePath}"
+
+    /** The SHA256 fingerprint of the generated host key, in OpenSSH form. */
+    fun hostKeyFingerprint(): String =
+        KeyUtils.getFingerPrint(BuiltinDigests.sha256, server.keyPairProvider.loadKeys(null).first().public)
 
     /** `git-receive-pack '<path>'` arrives single-quoted, exactly as git sends it. */
     private class GitCommandFactory : CommandFactory {

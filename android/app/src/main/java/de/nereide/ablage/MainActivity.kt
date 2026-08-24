@@ -25,8 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import de.nereide.ablage.domain.git.InboxPusher
-import de.nereide.ablage.domain.git.LoggingHostKeys
 import de.nereide.ablage.domain.git.OrphanCommitWriter
+import de.nereide.ablage.domain.git.PinnedHostKeys
 import de.nereide.ablage.domain.git.PushOutcome
 import de.nereide.ablage.domain.git.SshTransport
 import de.nereide.ablage.domain.git.StreamSource
@@ -88,7 +88,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun pushTestItem(keys: EncryptedSshKeyStore, remote: String): String {
-        SshTransport.install(keys.keyPair(), LoggingHostKeys)
+        PinnedHostKeys.expect(pinned = null, trustOnFirstUse = true)
+        SshTransport.install(keys.keyPair(), PinnedHostKeys)
         val now = Instant.now()
         val stamp = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC).format(now)
         val id = "$stamp-%04x".format((0..0xffff).random())
@@ -121,7 +122,7 @@ class MainActivity : ComponentActivity() {
             )
             val outcome = InboxPusher(gitDir).push(remote, id)
             if (outcome is PushOutcome.Pushed) writer.forget(id)
-            return "$outcome\nid=$id\nhost key: ${LoggingHostKeys.lastFingerprint}\npending: ${writer.pendingIds()}"
+            return "$outcome\nid=$id\nhost key: ${PinnedHostKeys.observed()}\npending: ${writer.pendingIds()}"
         }
     }
 }
