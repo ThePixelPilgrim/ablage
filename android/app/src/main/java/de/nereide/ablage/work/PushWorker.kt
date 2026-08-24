@@ -20,6 +20,7 @@ import de.nereide.ablage.domain.git.GitErrors
 import de.nereide.ablage.domain.git.LocalStoreRecovery
 import de.nereide.ablage.domain.git.PinnedHostKeys
 import de.nereide.ablage.domain.git.SshTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,11 @@ class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
 
     override suspend fun doWork(): Result = try {
         drain()
+    } catch (e: CancellationException) {
+        // Cancellation is the common path, not a failure: every save enqueues with
+        // REPLACE and so cancels the run in flight. [recover] is for a store that
+        // cannot be read, and its suspending calls would fail in a dead scope.
+        throw e
     } catch (e: Exception) {
         recover(e)
     }
@@ -51,9 +57,14 @@ class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val container = (applicationContext as AblageApp).container
         container.notifier.ensureChannels()
-        val count = runCatching {
+        val count = try {
             withContext(Dispatchers.IO) { container.openPendingItems().use { it.pendingIds().size } }
-        }.getOrDefault(1).coerceAtLeast(1)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // An unreadable store still gets a notification; doWork() handles it.
+            1
+        }.coerceAtLeast(1)
         val notification = container.notifier.ongoing(count)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(NotificationIds.PENDING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
