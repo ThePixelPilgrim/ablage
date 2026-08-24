@@ -32,6 +32,8 @@ the CLI expects it checked out at `~/ablage` (override with `$ABLAGE_DIR`).
 - Android: `de.nereide.ablage`, minSdk 26, targetSdk 35, `isMinifyEnabled = false`,
   `SshdEnvironment.install` first thing in `Application.onCreate`, `setTimeout(300)`
   on every JGit transport command, JGit/MINA imports only under `domain/git/`.
+- Android: only `domain/git/*.kt` may import JGit or MINA; `SyncError` is produced
+  there and nowhere else; every user-facing string is in `strings.xml`.
 - Strohhalm files are copied, never shared.
 
 ## Commands
