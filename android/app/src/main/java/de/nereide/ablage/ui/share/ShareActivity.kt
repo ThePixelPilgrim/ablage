@@ -36,9 +36,11 @@ class ShareActivity : ComponentActivity() {
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
+        // Spanned selections (e.g. a marked text span) arrive as SpannableString, a
+        // CharSequence, not a String — getStringExtra would drop them and return null.
         val input = parseShare(
-            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
+            text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
             uris = uris.map(Uri::toString),
         )
 
