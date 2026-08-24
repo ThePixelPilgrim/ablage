@@ -7,6 +7,7 @@ import de.nereide.ablage.data.FakeDataStore
 import de.nereide.ablage.data.SettingsRepository
 import de.nereide.ablage.domain.SyncErrorCode
 import de.nereide.ablage.domain.git.ProbeResult
+import de.nereide.ablage.domain.ssh.SshKeyStore
 import de.nereide.ablage.work.FakePendingItems
 import de.nereide.ablage.work.PushRunState
 import de.nereide.ablage.work.PushStatusSource
@@ -50,9 +51,12 @@ class SetupViewModelTest {
 
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private fun viewModel(settings: SettingsRepository = this.settings) = SetupViewModel(
+    private fun viewModel(
+        settings: SettingsRepository = this.settings,
+        keys: SshKeyStore = FakeSshKeyStore(),
+    ) = SetupViewModel(
         settings = settings,
-        keys = FakeSshKeyStore(),
+        keys = keys,
         openPending = { pending },
         pushStatus = status,
         probe = { url, pinned -> probedWith += url to pinned; probeResult },
@@ -286,6 +290,28 @@ class SetupViewModelTest {
 
         assertTrue("the card must go away once it has been read", model.state.value.lostIds.isEmpty())
     }
+
+    @Test
+    fun `a key that takes its time does not wipe what the collectors wrote meanwhile`() =
+        runTest(dispatcher) {
+            val gate = CompletableDeferred<Unit>()
+            val model = viewModel(keys = FakeSshKeyStore(gate = gate))
+
+            // The key load is still suspended; everything else has already landed.
+            assertEquals(SyncErrorCode.NOT_CONFIGURED, model.state.value.blocked?.code)
+            assertEquals(1, model.state.value.pendingCount)
+
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("ssh-ed25519 AAAAfake ablage@test", model.state.value.publicKey)
+            assertEquals(
+                "the key write must not put a pre-suspension snapshot back",
+                SyncErrorCode.NOT_CONFIGURED,
+                model.state.value.blocked?.code,
+            )
+            assertEquals(1, model.state.value.pendingCount)
+        }
 
     /**
      * A store whose first read has not come back yet — what DataStore does while it

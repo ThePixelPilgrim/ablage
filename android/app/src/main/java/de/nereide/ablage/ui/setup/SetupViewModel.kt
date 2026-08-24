@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -75,31 +76,40 @@ class SetupViewModel(
 
     init {
         viewModelScope.launch {
-            _state.value = _state.value.copy(publicKey = keys.publicKeyLine())
+            // The line first, the write second. Reading `_state.value` as the
+            // receiver of `copy` would sample it *before* this suspends — and it
+            // does suspend, on the IO hop and on generating the key at first
+            // install — so the resumed write would put a pristine snapshot back
+            // and wipe everything the collectors below had recorded meanwhile,
+            // the "not set up yet" block included.
+            val line = keys.publicKeyLine()
+            _state.update { it.copy(publicKey = line) }
         }
         viewModelScope.launch {
             settings.settings.collect { current ->
-                _state.value = _state.value.copy(
-                    remoteUrl = current.remoteUrl.orEmpty(),
-                    sizeWarnBytes = current.sizeWarnBytes,
-                    lastPushAt = current.lastPushAt,
-                    verification = when {
-                        // Read from settings, not from the state we are replacing: a
-                        // host-key change found by a background push must show on a
-                        // screen opened hours later, in a process that has never run
-                        // Verify. `pinHostKey`/`clearHostKey` clear the flag, so
-                        // re-trusting is what takes this status line down.
-                        current.hostKeyChanged -> Verification.HostKeyChanged
-                        current.verifiedAt != null -> Verification.Verified(current.verifiedAt)
-                        else -> Verification.Unverified
-                    },
-                    lostIds = current.lostIds.sorted(),
-                ).withBlock(current.isConfigured)
+                _state.update { state ->
+                    state.copy(
+                        remoteUrl = current.remoteUrl.orEmpty(),
+                        sizeWarnBytes = current.sizeWarnBytes,
+                        lastPushAt = current.lastPushAt,
+                        verification = when {
+                            // Read from settings, not from the state we are replacing: a
+                            // host-key change found by a background push must show on a
+                            // screen opened hours later, in a process that has never run
+                            // Verify. `pinHostKey`/`clearHostKey` clear the flag, so
+                            // re-trusting is what takes this status line down.
+                            current.hostKeyChanged -> Verification.HostKeyChanged
+                            current.verifiedAt != null -> Verification.Verified(current.verifiedAt)
+                            else -> Verification.Unverified
+                        },
+                        lostIds = current.lostIds.sorted(),
+                    ).withBlock(current.isConfigured)
+                }
             }
         }
         viewModelScope.launch {
             pushStatus.state.collect { runState ->
-                _state.value = _state.value.copy(pushState = runState)
+                _state.update { it.copy(pushState = runState) }
                 refresh()
             }
         }
@@ -110,21 +120,21 @@ class SetupViewModel(
     fun refresh() {
         viewModelScope.launch {
             val count = withContext(io) { runCatching { openPending().use { it.pendingIds().size } } }
-            count.onSuccess { _state.value = _state.value.copy(pendingCount = it) }
+            count.onSuccess { found -> _state.update { it.copy(pendingCount = found) } }
             count.onFailure {
                 // The store cannot be read at all. Recovery — naming the lost ids,
                 // resetting the repository, raising the notification — belongs to
                 // PushWorker and happens in one place; here it is enough to stop
                 // showing a count that is not true and to make sure the worker
                 // runs. Its recorded loss comes back through `settings`.
-                _state.value = _state.value.copy(pendingCount = 0)
+                _state.update { it.copy(pendingCount = 0) }
                 requestPush()
             }
         }
     }
 
     fun onRemoteUrlChange(url: String) {
-        _state.value = _state.value.copy(remoteUrl = url)
+        _state.update { it.copy(remoteUrl = url) }
         viewModelScope.launch { settings.setRemoteUrl(url) }
     }
 
@@ -148,11 +158,11 @@ class SetupViewModel(
             val stored = settings.current()
             val url = stored.remoteUrl?.trim().orEmpty().ifEmpty { _state.value.remoteUrl.trim() }
             if (url.isEmpty()) return@launch
-            _state.value = _state.value.copy(verifying = true, error = null)
+            _state.update { it.copy(verifying = true, error = null) }
             val pinned = stored.pinnedHostKey
             when (val result = withContext(io) { probe(url, pinned) }) {
                 is ProbeResult.FirstUse ->
-                    _state.value = _state.value.copy(verifying = false, confirmFingerprint = result.fingerprint)
+                    _state.update { it.copy(verifying = false, confirmFingerprint = result.fingerprint) }
 
                 is ProbeResult.Trusted -> {
                     val now = System.currentTimeMillis()
@@ -164,10 +174,14 @@ class SetupViewModel(
                     // fine, and with no re-trust able to help.
                     settings.setHostKeyChanged(false)
                     settings.setVerifiedAt(now)
-                    _state.value = _state.value.copy(
-                        verifying = false,
-                        verification = Verification.Verified(now),
-                    ).withBlock(settings.current().isConfigured)
+                    // Read before the update: nothing suspending may run inside it.
+                    val configured = settings.current().isConfigured
+                    _state.update {
+                        it.copy(
+                            verifying = false,
+                            verification = Verification.Verified(now),
+                        ).withBlock(configured)
+                    }
                 }
 
                 is ProbeResult.Failed -> {
@@ -177,12 +191,14 @@ class SetupViewModel(
                     // it back, which is what keeps a Verify here and a discovery in
                     // the background saying exactly the same thing.
                     if (changed) settings.setHostKeyChanged(true)
-                    _state.value = _state.value.copy(
-                        verifying = false,
-                        error = result.error,
-                        verification = if (changed) Verification.HostKeyChanged else _state.value.verification,
-                        blocked = if (changed) result.error else _state.value.blocked,
-                    )
+                    _state.update {
+                        it.copy(
+                            verifying = false,
+                            error = result.error,
+                            verification = if (changed) Verification.HostKeyChanged else it.verification,
+                            blocked = if (changed) result.error else it.blocked,
+                        )
+                    }
                 }
             }
         }
@@ -195,16 +211,19 @@ class SetupViewModel(
             val now = System.currentTimeMillis()
             settings.pinHostKey(fingerprint)
             settings.setVerifiedAt(now)
-            _state.value = _state.value.copy(
-                confirmFingerprint = null,
-                verification = Verification.Verified(now),
-            ).withBlock(settings.current().isConfigured)
+            val configured = settings.current().isConfigured
+            _state.update {
+                it.copy(
+                    confirmFingerprint = null,
+                    verification = Verification.Verified(now),
+                ).withBlock(configured)
+            }
             requestPush()
         }
     }
 
     fun dismissHostKey() {
-        _state.value = _state.value.copy(confirmFingerprint = null)
+        _state.update { it.copy(confirmFingerprint = null) }
     }
 
     /** The user has read which items were lost; stop showing the card. */
@@ -225,10 +244,12 @@ class SetupViewModel(
             // dialog is up. `verify()` reads the url from settings for the same
             // reason; this only makes the screen behind the dialog true as well.
             val stored = settings.current()
-            _state.value = _state.value.copy(
-                remoteUrl = stored.remoteUrl.orEmpty().ifEmpty { _state.value.remoteUrl },
-                verification = Verification.Unverified,
-            )
+            _state.update {
+                it.copy(
+                    remoteUrl = stored.remoteUrl.orEmpty().ifEmpty { it.remoteUrl },
+                    verification = Verification.Unverified,
+                )
+            }
             verify()
         }
     }
