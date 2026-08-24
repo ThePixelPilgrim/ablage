@@ -39,4 +39,18 @@
         <item quantity="other">%d items could not be recovered</item>
     </plurals>
     <string name="notification_lost_body">Ablage\'s local store could not be read and had to be reset. These items were never pushed and cannot be re-created:</string>
+    <string name="share_title">Save to Ablage</string>
+    <string name="share_comment_label">Comment (optional)</string>
+    <string name="share_save">Save</string>
+    <string name="share_cancel">Cancel</string>
+    <string name="share_close">Close</string>
+    <string name="share_saving">Saving…</string>
+    <string name="share_nothing_to_store">There is nothing to store in this share.</string>
+    <string name="share_total_size">Total size: %1$s</string>
+    <string name="share_size_warning">This is larger than your warning threshold. Saving is still fine.</string>
+    <string name="share_thumbnail_description">Preview of the shared image</string>
+    <plurals name="share_file_count">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
 </resources>
