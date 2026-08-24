@@ -22,6 +22,7 @@ import de.nereide.ablage.domain.git.PinnedHostKeys
 import de.nereide.ablage.domain.git.SshTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -104,21 +105,27 @@ class PushWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             return if (pendingCount == 0) Result.success() else Result.retry()
         }
 
-        val pinned = container.settings.current().pinnedHostKey
-        PinnedHostKeys.expect(pinned = pinned, trustOnFirstUse = false)
-        SshTransport.install(container.keys.keyPair(), PinnedHostKeys)
+        // The gate, held for the whole drain: the host-key expectation is one
+        // process-wide slot, and a Verify running at the same time sets it to
+        // trust-on-first-use. Without this, a key exchange in here could read that
+        // expectation and accept a key the user never confirmed.
+        val result = PinnedHostKeys.gate.withLock {
+            val pinned = container.settings.current().pinnedHostKey
+            PinnedHostKeys.expect(pinned = pinned, trustOnFirstUse = false)
+            SshTransport.install(container.keys.keyPair(), PinnedHostKeys)
 
-        val result = withContext(Dispatchers.IO) {
-            container.openPendingItems().use { pending ->
-                PushCycle(
-                    pending = pending,
-                    push = { url, id ->
-                        setProgressAsync(workDataOf(KEY_PROGRESS_ID to id))
-                        container.pusher.push(url, id)
-                    },
-                    events = notifier,
-                    settings = container.settings,
-                ).run()
+            withContext(Dispatchers.IO) {
+                container.openPendingItems().use { pending ->
+                    PushCycle(
+                        pending = pending,
+                        push = { url, id ->
+                            setProgressAsync(workDataOf(KEY_PROGRESS_ID to id))
+                            container.pusher.push(url, id)
+                        },
+                        events = notifier,
+                        settings = container.settings,
+                    ).run()
+                }
             }
         }
 

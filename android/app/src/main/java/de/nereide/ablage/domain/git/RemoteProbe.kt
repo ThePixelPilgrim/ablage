@@ -2,6 +2,7 @@ package de.nereide.ablage.domain.git
 
 import de.nereide.ablage.domain.SyncError
 import de.nereide.ablage.domain.ssh.SshKeyStore
+import kotlinx.coroutines.sync.withLock
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.PersonIdent
@@ -39,8 +40,13 @@ sealed interface ProbeResult {
  */
 class RemoteProbe(private val gitDir: File, private val keys: SshKeyStore) {
 
-    suspend fun probe(remoteUrl: String, pinned: String?): ProbeResult {
-        return try {
+    /**
+     * Runs under [PinnedHostKeys.gate]: the expectation this sets asks for
+     * trust-on-first-use, and a background push that read it would accept a key
+     * nobody has confirmed.
+     */
+    suspend fun probe(remoteUrl: String, pinned: String?): ProbeResult = PinnedHostKeys.gate.withLock {
+        try {
             // trustOnFirstUse: this is the one operation whose purpose is to learn
             // the key. A mismatch against an existing pin is still refused.
             // `expect` first, because it clears what the previous connection saw.
@@ -62,7 +68,7 @@ class RemoteProbe(private val gitDir: File, private val keys: SshKeyStore) {
                 }
             }
             val fingerprint = PinnedHostKeys.observed()
-                ?: return ProbeResult.Failed(
+                ?: return@withLock ProbeResult.Failed(
                     GitErrors.fromRejection("NO_HOST_KEY", "the server never presented a host key"),
                     null,
                 )

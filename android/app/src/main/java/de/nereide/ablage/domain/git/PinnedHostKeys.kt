@@ -4,6 +4,7 @@ import de.nereide.ablage.domain.SyncError
 import de.nereide.ablage.domain.SyncErrorCode
 import de.nereide.ablage.domain.ssh.HostKeyDecision
 import de.nereide.ablage.domain.ssh.HostKeyVerifier
+import kotlinx.coroutines.sync.Mutex
 import org.apache.sshd.common.config.keys.KeyUtils
 import org.apache.sshd.common.digest.BuiltinDigests
 import org.eclipse.jgit.transport.CredentialsProvider
@@ -35,7 +36,24 @@ object PinnedHostKeys : ServerKeyDatabase {
     private val observed = AtomicReference<String?>(null)
     private val rejection = AtomicReference<SyncError?>(null)
 
-    /** Call immediately before every connection. Clears the previous outcome. */
+    /**
+     * Held across the whole of a network operation — [expect], the connection,
+     * and the reading back of [observed]/[rejection].
+     *
+     * The expectation is one process-wide slot, so two operations that overlap
+     * read each other's. That is not merely confusing, it is unsafe: Verify sets
+     * `trustOnFirstUse = true` on purpose, and a background push whose key
+     * exchange happens to land inside that window would accept an unverified key
+     * on the strength of an expectation that was never meant for it. In the other
+     * direction a push clobbers a running Verify's expectation and the user is
+     * shown a fingerprint dialog for a connection that was refused.
+     *
+     * Every caller that touches the expectation takes this first: [RemoteProbe]
+     * and the push worker's drain. It serializes those two, nothing more.
+     */
+    val gate = Mutex()
+
+    /** Call immediately before every connection, holding [gate]. Clears the previous outcome. */
     fun expect(pinned: String?, trustOnFirstUse: Boolean) {
         expectation.set(Expectation(pinned?.trim()?.takeIf { it.isNotEmpty() }, trustOnFirstUse))
         observed.set(null)

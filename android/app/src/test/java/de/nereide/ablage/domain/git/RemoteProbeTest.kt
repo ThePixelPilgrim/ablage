@@ -2,9 +2,13 @@ package de.nereide.ablage.domain.git
 
 import de.nereide.ablage.domain.SyncErrorCode
 import de.nereide.ablage.domain.ssh.SshKeyStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -89,6 +93,27 @@ class RemoteProbeTest {
             "git", "--git-dir=" + remote.absolutePath, "for-each-ref", "--format=%(refname)", "refs/heads",
         ).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
         assertTrue("the dry run must not create a branch:\n$heads", heads.isBlank())
+    }
+
+    @Test
+    fun `probing waits for the host-key gate instead of overwriting a push's expectation`() = runBlocking {
+        // Stand in for a drain that is mid-connection: it holds the gate and has
+        // set the strict expectation. The probe must not touch it until the gate
+        // is free, or the drain's key exchange would read trust-on-first-use.
+        PinnedHostKeys.gate.lock()
+        PinnedHostKeys.expect(pinned = "SHA256:thedrainspin", trustOnFirstUse = false)
+
+        val probe = async(Dispatchers.IO) { RemoteProbe(gitDir, keys).probe(server.url(remote), pinned = null) }
+        try {
+            repeat(20) { delay(10) }
+            assertTrue("the probe must not have started", probe.isActive)
+            assertNull("the drain's expectation must be untouched", PinnedHostKeys.observed())
+        } finally {
+            // Always: the gate is process-wide, and leaving it held would hang
+            // every later test rather than fail this one.
+            if (PinnedHostKeys.gate.isLocked) PinnedHostKeys.gate.unlock()
+        }
+        assertEquals(ProbeResult.FirstUse(server.hostKeyFingerprint()), probe.await())
     }
 
     /** The device's key pair without the Android Keystore behind it. */

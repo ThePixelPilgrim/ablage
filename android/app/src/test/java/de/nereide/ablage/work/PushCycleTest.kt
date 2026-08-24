@@ -120,6 +120,35 @@ class PushCycleTest {
     }
 
     @Test
+    fun `a refused key blocks the rest of the queue without touching the host key`() = runTest {
+        configure()
+        val pending = FakePendingItems(
+            mapOf(
+                "20260822T080000Z-0001" to "ablage: one",
+                "20260822T080100Z-0002" to "ablage: two",
+            )
+        )
+        val refused = SyncError(SyncErrorCode.AUTH_FAILED, "Auth fail")
+        var attempts = 0
+
+        val result = cycle(pending) { _, _ ->
+            attempts++
+            PushOutcome.Rejected(refused)
+        }.run()
+
+        assertEquals("must stop after the first item", 1, attempts)
+        assertEquals(listOf("20260822T080000Z-0001" to refused), events.failed)
+        assertEquals(refused, result.blocked)
+        assertEquals(2, result.remaining)
+        assertTrue(pending.forgotten.isEmpty())
+        assertEquals("nothing was forgotten, so nothing is pruned", 0, pending.prunes)
+        assertFalse(
+            "the host key is not in question; recording a block would offer the wrong remedy",
+            settings.current().hostKeyChanged,
+        )
+    }
+
+    @Test
     fun `a successful push lifts a host-key block left by an earlier cycle`() = runTest {
         configure()
         settings.setHostKeyChanged(true)

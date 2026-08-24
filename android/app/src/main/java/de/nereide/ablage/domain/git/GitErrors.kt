@@ -6,9 +6,17 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 /**
- * Raised by [PinnedHostKeys] when a host presents a key other than the pinned
- * one. Distinct from every other failure because it may indicate interception
- * rather than an outage.
+ * A host presented a key other than the pinned one, surfaced as a thrown
+ * exception. Distinct from every other failure because it may indicate
+ * interception rather than an outage.
+ *
+ * It is not what the normal path uses: [PinnedHostKeys.accept] never throws by
+ * design — an exception out of key exchange is swallowed by MINA and reaches
+ * JGit as an unexplained short read — so it records the reason in
+ * [PinnedHostKeys.rejection] instead. This type exists so that a host-key
+ * failure that does arrive as an exception, wrapped somewhere in JGit's or
+ * MINA's transport internals, still classifies to `HOST_KEY_MISMATCH` rather
+ * than to `UNKNOWN`.
  */
 class HostKeyMismatchException(
     val stored: String,

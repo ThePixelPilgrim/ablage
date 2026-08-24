@@ -92,19 +92,35 @@ class PushCycle(
                 is PushOutcome.Rejected -> {
                     failed++
                     events.failed(id, outcome.error)
-                    if (outcome.error.code == SyncErrorCode.HOST_KEY_MISMATCH) {
-                        // Every item would fail the same way, and each failure would
-                        // be another notification. Stop and let the user re-trust.
-                        //
-                        // Persist it: this cycle runs in a background worker, and the
-                        // block outlives it. Without the flag the queue card would say
-                        // "idle" over a queue that cannot move, Setup's status line
-                        // would never say "host key changed!" on a screen opened later,
-                        // and the failure notification's re-trust path would have
-                        // nothing to act on.
-                        settings.setHostKeyChanged(true)
-                        blocked = outcome.error
-                        break
+                    when (outcome.error.code) {
+                        SyncErrorCode.HOST_KEY_MISMATCH -> {
+                            // Every item would fail the same way, and each failure would
+                            // be another notification. Stop and let the user re-trust.
+                            //
+                            // Persist it: this cycle runs in a background worker, and the
+                            // block outlives it. Without the flag the queue card would say
+                            // "idle" over a queue that cannot move, Setup's status line
+                            // would never say "host key changed!" on a screen opened later,
+                            // and the failure notification's re-trust path would have
+                            // nothing to act on.
+                            settings.setHostKeyChanged(true)
+                            blocked = outcome.error
+                            break
+                        }
+
+                        SyncErrorCode.AUTH_FAILED -> {
+                            // Queue-wide just as surely: the remote refused this device's
+                            // key, so every remaining item would be refused too, each with
+                            // its own notification, and the worker would then retry on a
+                            // backoff into a key that will not start working on its own.
+                            // Nothing is persisted — the host key is not in question, and
+                            // the notification keeps its plain Retry action, which is the
+                            // right one once the key has been added on the forge.
+                            blocked = outcome.error
+                            break
+                        }
+
+                        else -> Unit
                     }
                 }
             }
