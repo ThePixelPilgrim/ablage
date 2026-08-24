@@ -1,13 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ablage</string>
-    <string name="main_placeholder">Ablage — nothing to see yet</string>
-    <string name="spike_public_key">This device\'s public key (add it to Forgejo → Settings → SSH Keys):</string>
-    <string name="spike_copy_key">Copy key</string>
-    <string name="spike_remote_label">Remote URL (ssh://git@host/user/repo.git)</string>
-    <string name="spike_default_remote">ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git</string>
-    <string name="spike_push">Push a test item</string>
-    <string name="spike_idle">Idle</string>
+    <string name="setup_intro">Share anything with Ablage from any app and it is stored in the git repository you configure below.</string>
+    <string name="setup_queue_zero">Everything is pushed</string>
+    <plurals name="setup_queue_pending">
+        <item quantity="one">%d item waiting to be pushed</item>
+        <item quantity="other">%d items waiting to be pushed</item>
+    </plurals>
+    <string name="setup_last_push">Last push: %1$s</string>
+    <string name="setup_last_push_never">Last push: never</string>
+    <string name="setup_state_idle">Idle</string>
+    <string name="setup_state_pushing">Pushing %1$s…</string>
+    <string name="setup_state_pushing_unknown">Pushing…</string>
+    <string name="setup_state_waiting">Waiting for the network</string>
+    <string name="setup_state_blocked">Blocked: %1$s</string>
+    <string name="setup_push_now">Push now</string>
+    <string name="setup_remote_label">Remote URL (ssh://git@host/user/repo.git)</string>
+    <string name="setup_public_key">This device\'s public key — add it to your forge:</string>
+    <string name="setup_copy_key">Copy key</string>
+    <string name="setup_open_key_page">Open the forge\'s SSH key page</string>
+    <string name="setup_verify">Verify</string>
+    <string name="setup_status_unverified">Unverified</string>
+    <string name="setup_status_verified">Verified on %1$s</string>
+    <string name="setup_status_host_key_changed">Host key changed!</string>
+    <string name="setup_retrust">Trust the new host key</string>
+    <string name="setup_host_key_title">Trust this server?</string>
+    <string name="setup_host_key_body">The server presented this host key:\n\n%1$s\n\nAccept it only if it matches the fingerprint your forge publishes.</string>
+    <string name="setup_host_key_accept">Trust</string>
+    <string name="setup_host_key_reject">Cancel</string>
+    <string name="setup_size_threshold">Warn above %1$d MB</string>
+    <string name="setup_key_copied">Public key copied</string>
+    <plurals name="setup_lost_title">
+        <item quantity="one">%d item was lost</item>
+        <item quantity="other">%d items were lost</item>
+    </plurals>
+    <string name="setup_lost_body">Ablage\'s local store could not be read and had to be reset. These items were never pushed, and they cannot be re-created:</string>
+    <string name="setup_lost_dismiss">Dismiss</string>
+    <string name="setup_notifications_denied">Without notification permission Ablage cannot tell you when an item is pushed or fails. You can grant it in Android\'s app settings.</string>
     <string name="error_no_network">No network. Ablage will push as soon as there is one.</string>
     <string name="error_host_unreachable">The server could not be reached.</string>
     <string name="error_auth_failed">The server refused this device\'s key. Add it under Setup.</string>

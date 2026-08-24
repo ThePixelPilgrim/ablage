@@ -8,6 +8,7 @@ import de.nereide.ablage.data.SettingsRepository
 import de.nereide.ablage.domain.git.InboxPusher
 import de.nereide.ablage.domain.git.OrphanCommitWriter
 import de.nereide.ablage.domain.git.PendingItems
+import de.nereide.ablage.domain.git.RemoteProbe
 import de.nereide.ablage.domain.ssh.EncryptedSshKeyStore
 import de.nereide.ablage.domain.ssh.SshKeyStore
 import de.nereide.ablage.work.PushNotifier
@@ -19,9 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import java.io.File
 
 /**
- * Service locator for the app's singletons. No Hilt — there are four of them.
- *
- * Later tasks add members: the remote probe (Task 9).
+ * Service locator for the app's singletons. No Hilt — there are a handful of them.
  */
 interface AppContainer {
     val settings: SettingsRepository
@@ -36,6 +35,7 @@ interface AppContainer {
     val notifier: PushNotifier
     val pusher: InboxPusher
     val pushStatus: PushStatusSource
+    val probe: RemoteProbe
 
     /**
      * A fresh handle on the pending queue. It holds an open JGit `Repository`, so
@@ -68,6 +68,8 @@ class DefaultAppContainer(context: Context) : AppContainer {
     override val pusher: InboxPusher by lazy { InboxPusher(gitDir) }
 
     override val pushStatus: PushStatusSource by lazy { WorkManagerPushStatus(appContext) }
+
+    override val probe: RemoteProbe by lazy { RemoteProbe(gitDir, keys) }
 
     override fun openPendingItems(): PendingItems = OrphanCommitWriter(gitDir)
 }
