@@ -47,19 +47,31 @@ class PushNotifier(private val context: Context) : PushEvents {
         )
     }
 
+    /**
+     * A success is news, not an alarm: one stable id, so a second push replaces the
+     * first instead of stacking, and `setSilent` per notification rather than a
+     * quieter channel — Android caches a channel's importance on the device from
+     * the first install, so lowering it here would never reach a phone that already
+     * has the app. When several items go up in one cycle the last one is the one on
+     * screen; the queue card is where a full account belongs.
+     */
     override fun pushed(id: String, subject: String?) {
         post(
-            NotificationIds.forItem(id),
+            NotificationIds.PUSHED,
             NotificationCompat.Builder(context, CHANNEL_RESULTS)
                 .setContentTitle(context.getString(R.string.notification_pushed_title))
                 .setContentText(detailOf(subject, id))
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setAutoCancel(true)
+                .setSilent(true)
                 .setContentIntent(openSetup())
                 .setGroup(GROUP)
                 .build(),
         )
-        postSummary()
+        // Silent too: a re-posted group summary on a DEFAULT channel alerts in its
+        // own right, which would give the silenced child a sound through the back
+        // door. Failures keep theirs.
+        postSummary(silent = true)
     }
 
     /**
@@ -173,7 +185,7 @@ class PushNotifier(private val context: Context) : PushEvents {
         return error.detail?.let { "$text\n\n$it" } ?: text
     }
 
-    private fun postSummary() {
+    private fun postSummary(silent: Boolean = false) {
         post(
             NotificationIds.SUMMARY,
             NotificationCompat.Builder(context, CHANNEL_RESULTS)
@@ -181,6 +193,7 @@ class PushNotifier(private val context: Context) : PushEvents {
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setGroup(GROUP)
                 .setGroupSummary(true)
+                .setSilent(silent)
                 .setContentIntent(openSetup())
                 .build(),
         )

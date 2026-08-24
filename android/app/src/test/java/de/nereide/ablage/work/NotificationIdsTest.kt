@@ -10,7 +10,13 @@ class NotificationIdsTest {
     @Test
     fun `the fixed ids are distinct and outside the per-item range`() {
         val fixed =
-            listOf(NotificationIds.SUMMARY, NotificationIds.PENDING, NotificationIds.SETUP, NotificationIds.LOST)
+            listOf(
+                NotificationIds.SUMMARY,
+                NotificationIds.PENDING,
+                NotificationIds.SETUP,
+                NotificationIds.LOST,
+                NotificationIds.PUSHED,
+            )
         assertEquals(fixed.size, fixed.toSet().size)
         fixed.forEach { assertTrue("$it must be below the item range", it < 1000) }
     }
