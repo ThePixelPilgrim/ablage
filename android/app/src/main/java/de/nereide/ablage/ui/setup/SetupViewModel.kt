@@ -225,6 +225,11 @@ class SetupViewModel(
                 it.copy(
                     confirmFingerprint = null,
                     verification = Verification.Verified(now),
+                    // The first Verify on a new remote ends here, not on the Trusted
+                    // branch, and it is the one that most needs an answer: accepting
+                    // a fingerprint is the moment the user learns whether any of this
+                    // works.
+                    verifySucceeded = true,
                 ).withBlock(configured)
             }
             requestPush()

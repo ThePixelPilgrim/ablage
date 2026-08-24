@@ -14,7 +14,7 @@ import de.nereide.ablage.ui.common.syncErrorRes
 import de.nereide.ablage.ui.setup.MainActivity
 
 /**
- * The four notification kinds and the group summary.
+ * The result, pending, setup-required and loss notifications, and the group summary.
  *
  * Everything lives in one group so a busy day is one expandable stack rather than
  * a screenful. Two channels, because the ongoing pending count must never make a
@@ -54,8 +54,14 @@ class PushNotifier(private val context: Context) : PushEvents {
      * the first install, so lowering it here would never reach a phone that already
      * has the app. When several items go up in one cycle the last one is the one on
      * screen; the queue card is where a full account belongs.
+     *
+     * The item's own failure notification goes first. It used to be overwritten,
+     * because success and failure shared `forItem(id)`; now that they do not, a
+     * retry that worked would otherwise leave "Push failed" in the shade forever,
+     * with a live Retry button, next to the "Pushed" that disproves it.
      */
     override fun pushed(id: String, subject: String?) {
+        manager.cancel(NotificationIds.forItem(id))
         post(
             NotificationIds.PUSHED,
             NotificationCompat.Builder(context, CHANNEL_RESULTS)

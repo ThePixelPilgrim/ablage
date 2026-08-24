@@ -135,6 +135,10 @@ class SetupViewModelTest {
         assertTrue(model.state.value.verification is Verification.Verified)
         assertNull(model.state.value.confirmFingerprint)
         assertNull("nothing blocks pushing now", model.state.value.blocked)
+        assertTrue(
+            "the first Verify on a new remote ends here and owes the user an answer too",
+            model.state.value.verifySucceeded,
+        )
     }
 
     @Test
