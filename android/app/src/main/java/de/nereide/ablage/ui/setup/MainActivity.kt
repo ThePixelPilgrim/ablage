@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                         onDismissHostKey = model::dismissHostKey,
                         onRetrustHostKey = model::retrustHostKey,
                         onDismissLoss = model::dismissLoss,
+                        onVerifySuccessShown = model::verifySuccessShown,
                     )
                 }
             }

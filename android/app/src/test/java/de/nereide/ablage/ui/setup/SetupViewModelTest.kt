@@ -45,6 +45,9 @@ class SetupViewModelTest {
     }
     private var probeResult: ProbeResult = ProbeResult.FirstUse("SHA256:abc")
     private val probedWith = mutableListOf<Pair<String, String?>>()
+
+    /** Set to hold the probe mid-flight, so the in-progress state can be observed. */
+    private var probeGate: CompletableDeferred<Unit>? = null
     private var pushRequests = 0
 
     @Before fun setUp() = Dispatchers.setMain(dispatcher)
@@ -59,7 +62,7 @@ class SetupViewModelTest {
         keys = keys,
         openPending = { pending },
         pushStatus = status,
-        probe = { url, pinned -> probedWith += url to pinned; probeResult },
+        probe = { url, pinned -> probedWith += url to pinned; probeGate?.await(); probeResult },
         requestPush = { pushRequests++ },
         io = dispatcher,
     )
@@ -213,6 +216,64 @@ class SetupViewModelTest {
         )
         assertTrue(model.state.value.verification is Verification.Verified)
         assertNull("the queue card must stop saying blocked", model.state.value.blocked)
+    }
+
+    @Test
+    fun `a running probe is visible as an in-progress verification`() = runTest(dispatcher) {
+        settings.setRemoteUrl("ssh://git@code.nereide.de/u/r.git")
+        settings.pinHostKey("SHA256:abc")
+        probeResult = ProbeResult.Trusted("SHA256:abc")
+        val gate = CompletableDeferred<Unit>()
+        probeGate = gate
+        val model = viewModel()
+
+        model.verify()
+
+        assertTrue("the button must be able to say it is working", model.state.value.verifying)
+        assertFalse("nothing is confirmed while the probe is still out", model.state.value.verifySucceeded)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(model.state.value.verifying)
+    }
+
+    @Test
+    fun `a trusted remote is confirmed once, explicitly`() = runTest(dispatcher) {
+        settings.setRemoteUrl("ssh://git@code.nereide.de/u/r.git")
+        settings.pinHostKey("SHA256:abc")
+        probeResult = ProbeResult.Trusted("SHA256:abc")
+        val model = viewModel()
+
+        model.verify()
+
+        assertTrue("a success the user can read, not just an absent error", model.state.value.verifySucceeded)
+
+        model.verifySuccessShown()
+
+        assertFalse("the confirmation is an answer, not a status", model.state.value.verifySucceeded)
+        assertTrue("the status line stays", model.state.value.verification is Verification.Verified)
+    }
+
+    @Test
+    fun `a second verify clears the previous confirmation before it answers`() = runTest(dispatcher) {
+        settings.setRemoteUrl("ssh://git@code.nereide.de/u/r.git")
+        settings.pinHostKey("SHA256:abc")
+        probeResult = ProbeResult.Trusted("SHA256:abc")
+        val model = viewModel()
+        model.verify()
+        assertTrue(model.state.value.verifySucceeded)
+
+        val gate = CompletableDeferred<Unit>()
+        probeGate = gate
+        model.verify()
+
+        assertFalse("a stale confirmation must not read as this tap's", model.state.value.verifySucceeded)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(model.state.value.verifySucceeded)
     }
 
     @Test

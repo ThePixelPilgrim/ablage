@@ -3,21 +3,27 @@ package de.nereide.ablage.ui.setup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -27,6 +33,7 @@ import de.nereide.ablage.R
 import de.nereide.ablage.domain.KeySetupLinks
 import de.nereide.ablage.ui.common.syncErrorText
 import de.nereide.ablage.work.PushRunState
+import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
@@ -43,6 +50,7 @@ fun SetupScreen(
     onDismissHostKey: () -> Unit,
     onRetrustHostKey: () -> Unit,
     onDismissLoss: () -> Unit,
+    onVerifySuccessShown: () -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -62,6 +70,11 @@ fun SetupScreen(
             modifier = Modifier.fillMaxWidth(),
         )
 
+        // Verify belongs to the field above it, not to the key block below: it
+        // tests *this remote*, and standing on its own it read as an orphan whose
+        // subject the user had to guess.
+        VerifyBlock(state, onVerify, onRetrustHostKey, onVerifySuccessShown)
+
         Text(stringResource(R.string.setup_public_key))
         Text(state.publicKey, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -72,17 +85,6 @@ fun SetupScreen(
                 }
             }
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onVerify, enabled = !state.verifying && state.remoteUrl.isNotBlank()) {
-                Text(stringResource(R.string.setup_verify))
-            }
-            if (state.verification is Verification.HostKeyChanged) {
-                TextButton(onClick = onRetrustHostKey) { Text(stringResource(R.string.setup_retrust)) }
-            }
-        }
-        Text(verificationText(state))
-        state.error?.let { Text(syncErrorText(it), color = MaterialTheme.colorScheme.error) }
 
         val megabytes = (state.sizeWarnBytes / (1024 * 1024)).toInt().coerceIn(1, 500)
         Text(stringResource(R.string.setup_size_threshold, megabytes))
@@ -107,6 +109,66 @@ fun SetupScreen(
         )
     }
 }
+
+/**
+ * Verify, its status line and the answer to the last tap, as one unit under the
+ * remote field.
+ *
+ * A tap must produce three visible things in turn: the button says it is working,
+ * the status line moves, and — the part that was missing — a sentence in plain
+ * words saying the remote answered. "No error appeared" is not something a user
+ * can read. The confirmation is transient because it is an answer to an action,
+ * not a state; the status line below it is the state.
+ */
+@Composable
+private fun VerifyBlock(
+    state: SetupState,
+    onVerify: () -> Unit,
+    onRetrustHostKey: () -> Unit,
+    onVerifySuccessShown: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(onClick = onVerify, enabled = !state.verifying && state.remoteUrl.isNotBlank()) {
+                if (state.verifying) {
+                    CircularProgressIndicator(
+                        Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    stringResource(
+                        if (state.verifying) R.string.setup_verifying else R.string.setup_verify
+                    )
+                )
+            }
+            if (state.verification is Verification.HostKeyChanged) {
+                TextButton(onClick = onRetrustHostKey) { Text(stringResource(R.string.setup_retrust)) }
+            }
+        }
+        if (state.verifySucceeded) {
+            Text(
+                stringResource(R.string.setup_verify_succeeded),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            LaunchedEffect(Unit) {
+                delay(CONFIRMATION_MILLIS)
+                onVerifySuccessShown()
+            }
+        }
+        Text(verificationText(state), style = MaterialTheme.typography.bodySmall)
+        state.error?.let { Text(syncErrorText(it), color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** How long the "connected" line stays up. Long enough to read, short enough to pass. */
+private const val CONFIRMATION_MILLIS = 5_000L
 
 /**
  * The first thing on the screen. The user must be able to open the app and see at

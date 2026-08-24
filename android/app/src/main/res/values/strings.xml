@@ -19,7 +19,9 @@
     <string name="setup_public_key">This device\'s public key — add it to your forge:</string>
     <string name="setup_copy_key">Copy key</string>
     <string name="setup_open_key_page">Open the forge\'s SSH key page</string>
-    <string name="setup_verify">Verify</string>
+    <string name="setup_verify">Verify this remote</string>
+    <string name="setup_verifying">Verifying…</string>
+    <string name="setup_verify_succeeded">Connected — the server accepted this device\'s key.</string>
     <string name="setup_status_unverified">Unverified</string>
     <string name="setup_status_verified">Verified on %1$s</string>
     <string name="setup_status_host_key_changed">Host key changed!</string>

@@ -42,6 +42,14 @@ data class SetupState(
     val blocked: SyncError? = null,
     val verifying: Boolean = false,
     val confirmFingerprint: String? = null,
+    /**
+     * One-shot: a Verify has just succeeded and the screen owes the user a plain
+     * confirmation of it. "Verified on <date>" is a status, not an answer to the
+     * tap — it can read the same before and after, so on its own the button gives
+     * back nothing but the absence of an error. The screen shows this, then calls
+     * [SetupViewModel.verifySuccessShown] to take it down.
+     */
+    val verifySucceeded: Boolean = false,
     val error: SyncError? = null,
     /**
      * Items whose objects were lost when a corrupt store had to be reset. The
@@ -158,7 +166,7 @@ class SetupViewModel(
             val stored = settings.current()
             val url = stored.remoteUrl?.trim().orEmpty().ifEmpty { _state.value.remoteUrl.trim() }
             if (url.isEmpty()) return@launch
-            _state.update { it.copy(verifying = true, error = null) }
+            _state.update { it.copy(verifying = true, error = null, verifySucceeded = false) }
             val pinned = stored.pinnedHostKey
             when (val result = withContext(io) { probe(url, pinned) }) {
                 is ProbeResult.FirstUse ->
@@ -180,6 +188,7 @@ class SetupViewModel(
                         it.copy(
                             verifying = false,
                             verification = Verification.Verified(now),
+                            verifySucceeded = true,
                         ).withBlock(configured)
                     }
                 }
@@ -220,6 +229,11 @@ class SetupViewModel(
             }
             requestPush()
         }
+    }
+
+    /** The confirmation has been on screen long enough; it is not a permanent status. */
+    fun verifySuccessShown() {
+        _state.update { it.copy(verifySucceeded = false) }
     }
 
     fun dismissHostKey() {
