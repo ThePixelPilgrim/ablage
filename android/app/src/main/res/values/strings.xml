@@ -16,4 +16,27 @@
     <string name="error_not_configured">Ablage is not set up yet.</string>
     <string name="error_local_corrupt">The local store could not be read.</string>
     <string name="error_unknown">The push failed.</string>
+    <string name="channel_results_name">Push results</string>
+    <string name="channel_results_description">One notification per item pushed or failed.</string>
+    <string name="channel_pending_name">Pending items</string>
+    <string name="channel_pending_description">A quiet, ongoing count of items not yet pushed.</string>
+    <string name="notification_group_name">Ablage</string>
+    <string name="notification_pushed_title">Pushed</string>
+    <string name="notification_failed_title">Not pushed</string>
+    <string name="notification_retry">Retry</string>
+    <string name="notification_retrust">Trust the new host key</string>
+    <plurals name="notification_pending">
+        <item quantity="one">%d item pending</item>
+        <item quantity="other">%d items pending</item>
+    </plurals>
+    <plurals name="notification_setup_required">
+        <item quantity="one">Set up Ablage to push %d pending item</item>
+        <item quantity="other">Set up Ablage to push %d pending items</item>
+    </plurals>
+    <string name="notification_setup_body">Ablage saved your share. Open Setup to add the remote and trust its host key.</string>
+    <plurals name="notification_lost">
+        <item quantity="one">%d item could not be recovered</item>
+        <item quantity="other">%d items could not be recovered</item>
+    </plurals>
+    <string name="notification_lost_body">Ablage\'s local store could not be read and had to be reset. These items were never pushed and cannot be re-created:</string>
 </resources>

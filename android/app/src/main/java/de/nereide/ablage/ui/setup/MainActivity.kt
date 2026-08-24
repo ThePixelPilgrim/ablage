@@ -1,4 +1,4 @@
-package de.nereide.ablage
+package de.nereide.ablage.ui.setup
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import de.nereide.ablage.R
 import de.nereide.ablage.domain.git.InboxPusher
 import de.nereide.ablage.domain.git.OrphanCommitWriter
 import de.nereide.ablage.domain.git.PinnedHostKeys

@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:name=".AblageApp"
@@ -17,7 +20,7 @@
         android:theme="@style/Theme.Ablage">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.setup.MainActivity"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -25,6 +28,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".work.RetryReceiver"
+            android:exported="false" />
+
+        <!-- WorkManager's own foreground service, given the type API 34 demands
+             of a data-sync foreground service. tools:node="merge" edits the
+             library's declaration in place instead of duplicating it. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
     </application>
 
