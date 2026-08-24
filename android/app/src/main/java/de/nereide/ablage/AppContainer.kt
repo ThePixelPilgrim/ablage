@@ -1,0 +1,60 @@
+package de.nereide.ablage
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStore
+import de.nereide.ablage.data.SettingsRepository
+import de.nereide.ablage.domain.git.OrphanCommitWriter
+import de.nereide.ablage.domain.git.PendingItems
+import de.nereide.ablage.domain.ssh.EncryptedSshKeyStore
+import de.nereide.ablage.domain.ssh.SshKeyStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import java.io.File
+
+/**
+ * Service locator for the app's singletons. No Hilt — there are four of them.
+ *
+ * Later tasks add members: the notifier and the push-status source (Task 7) and
+ * the remote probe (Task 9).
+ */
+interface AppContainer {
+    val settings: SettingsRepository
+    val keys: SshKeyStore
+
+    /** The bare repository holding unpushed items. Internal storage, no permission. */
+    val gitDir: File
+
+    /** Lives as long as the process, for work that must outlive a ViewModel. */
+    val applicationScope: CoroutineScope
+
+    /**
+     * A fresh handle on the pending queue. It holds an open JGit `Repository`, so
+     * every caller closes it — `openPendingItems().use { … }`.
+     */
+    fun openPendingItems(): PendingItems
+}
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+class DefaultAppContainer(context: Context) : AppContainer {
+
+    // The application context, never the passed-in one: this object lives as long
+    // as the process and capturing an Activity would leak it.
+    private val appContext = context.applicationContext
+
+    override val settings: SettingsRepository by lazy {
+        SettingsRepository(appContext.settingsDataStore)
+    }
+
+    override val keys: SshKeyStore by lazy { EncryptedSshKeyStore(appContext.filesDir) }
+
+    override val gitDir: File by lazy { File(appContext.filesDir, "ablage.git") }
+
+    override val applicationScope: CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun openPendingItems(): PendingItems = OrphanCommitWriter(gitDir)
+}
