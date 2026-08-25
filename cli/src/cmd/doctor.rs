@@ -45,18 +45,15 @@ pub fn run() -> CmdResult {
             Ok(ids) => report("ok", "items", format!("{} on main", ids.len())),
             Err(e) => report("fail", "items", e.message),
         }
-    }
-
-    match CursorStore::open().and_then(|c| c.list().map(|l| (c.dir, l))) {
-        Ok((dir, list)) => {
-            let summary = if list.is_empty() {
-                "none yet".to_string()
-            } else {
-                list.iter().map(|(c, id)| format!("{c}={id}")).collect::<Vec<_>>().join(" ")
-            };
-            report("ok", "cursors", format!("{} ({summary})", dir.display()));
+        match CursorStore::in_repo(repo).list() {
+            Ok(list) if list.is_empty() => report("ok", "cursors", "none yet".into()),
+            Ok(list) => report(
+                "ok",
+                "cursors",
+                list.iter().map(|(c, id)| format!("{c}={id}")).collect::<Vec<_>>().join(" "),
+            ),
+            Err(e) => report("fail", "cursors", e.message),
         }
-        Err(e) => report("fail", "cursors", e.message),
     }
 
     if failed { Err(Failure::git("")) } else { Ok(()) }

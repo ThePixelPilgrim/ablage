@@ -134,20 +134,70 @@ fn next_and_ack_walk_the_queue_per_consumer() {
     let json: serde_json::Value = serde_json::from_str(&sb.ok(&["next", "backup", "--json"])).unwrap();
     assert_eq!(json["comment"], "a");
 
-    // Cursor file is one line with the id, where ABLAGE_STATE_DIR points.
-    assert_eq!(fs::read_to_string(sb.state.join("kb-ingest")).unwrap(), format!("{b}\n"));
+    // Cursor file is one line with the id, inside the repository.
+    assert_eq!(fs::read_to_string(sb.cursor_path("kb-ingest")).unwrap(), format!("{b}\n"));
 }
 
 #[test]
-fn ack_refuses_to_move_backwards_unless_forced() {
+fn ack_refuses_to_move_backwards_and_has_no_force_flag() {
     let sb = Sandbox::new("ack-back");
     let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let b = sb.ok(&["post", "--no-push", "-c", "b"]).trim().to_string();
     sb.ok(&["ack", "kb-ingest", &b]);
     assert_eq!(sb.run(&["ack", "kb-ingest", &a]).status.code(), Some(2));
-    sb.ok(&["ack", "kb-ingest", &a, "--force"]);
-    assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), b);
+
+    let forced = sb.run(&["ack", "kb-ingest", &a, "--force"]);
+    assert!(!forced.status.success(), "--force is gone");
+    assert!(
+        String::from_utf8_lossy(&forced.stderr).contains("--force"),
+        "clap rejects it: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(fs::read_to_string(sb.cursor_path("kb-ingest")).unwrap(), format!("{b}\n"), "cursor unmoved");
+}
+
+const CONFLICT_MESSAGE: &str = "has conflicting acks: two parties used the same consumer name.";
+
+#[test]
+fn a_conflicted_cursor_is_a_usage_error_for_next_and_ack() {
+    let sb = Sandbox::new("cursor-conflict");
+    let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
+
+    for contents in [
+        format!("{a}\n20260822T090000Z-aaaa\n"),
+        format!("<<<<<<< HEAD\n{a}\n=======\n20260822T090000Z-aaaa\n>>>>>>> theirs\n"),
+    ] {
+        sb.write_cursor("kb-ingest", &contents);
+        for args in [vec!["next", "kb-ingest"], vec!["ack", "kb-ingest", a.as_str()]] {
+            let out = sb.run(&args);
+            assert_eq!(out.status.code(), Some(2), "{args:?} on {contents:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("cursor for kb-ingest "), "{stderr}");
+            assert!(stderr.contains(CONFLICT_MESSAGE), "{stderr}");
+            assert!(
+                stderr.contains("Give each its own consumer name, then keep the higher id in .ablage/cursors/kb-ingest."),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn doctor_lists_cursors_and_fails_on_a_conflicted_one() {
+    let sb = Sandbox::new("doctor-cursors");
+    let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
+    assert!(sb.ok(&["doctor"]).contains("ok   cursors none yet"), "no cursors yet");
+    sb.ok(&["ack", "kb-ingest", &a]);
+    let out = sb.ok(&["doctor"]);
+    assert!(out.contains(&format!("ok   cursors kb-ingest={a}")), "{out}");
+
+    sb.write_cursor("kb-ingest", &format!("{a}\n20260822T090000Z-aaaa\n"));
+    let out = sb.run(&["doctor"]);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("fail cursors "), "{stdout}");
+    assert!(stdout.contains(CONFLICT_MESSAGE), "{stdout}");
 }
 
 #[test]

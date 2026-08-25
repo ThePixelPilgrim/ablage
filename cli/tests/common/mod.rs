@@ -7,7 +7,6 @@ pub struct Sandbox {
     pub tmp: PathBuf,
     pub remote: PathBuf, // bare
     pub clone: PathBuf,  // working clone the CLI operates on
-    pub state: PathBuf,  // cursor dir
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -25,7 +24,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 impl Sandbox {
-    /// A bare remote whose `main` has one empty commit, a clone of it, and an empty state dir.
+    /// A bare remote whose `main` has one empty commit and a marked clone of it.
     pub fn new(tag: &str) -> Sandbox {
         let tmp = std::env::temp_dir().join(format!("ablage-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -38,9 +37,7 @@ impl Sandbox {
         git(&seed, &["push", "-q", "origin", "main"]);
         let clone = tmp.join("clone");
         git(&tmp, &["clone", "-q", remote.to_str().unwrap(), clone.to_str().unwrap()]);
-        let state = tmp.join("state");
-        fs::create_dir_all(&state).unwrap();
-        let sb = Sandbox { tmp, remote, clone, state };
+        let sb = Sandbox { tmp, remote, clone };
         // The clone becomes an ablage repository the way a user makes one.
         let out = sb.run_in(&sb.clone, &["init"]);
         assert!(out.status.success(), "ablage init failed: {}", String::from_utf8_lossy(&out.stderr));
@@ -51,12 +48,10 @@ impl Sandbox {
     pub fn ablage_in(&self, dir: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ablage"));
         c.current_dir(dir)
-            .env("ABLAGE_STATE_DIR", &self.state)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .env_remove("ABLAGE_DIR")
             .env_remove("HOME"); // no hidden default repository in tests
         c
     }
@@ -89,6 +84,18 @@ impl Sandbox {
         let out = self.run(args);
         assert!(out.status.success(), "ablage {args:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// `.ablage/cursors/<consumer>` in the working clone.
+    pub fn cursor_path(&self, consumer: &str) -> PathBuf {
+        self.clone.join(".ablage/cursors").join(consumer)
+    }
+
+    /// Write a cursor file verbatim, creating the directory.
+    pub fn write_cursor(&self, consumer: &str, contents: &str) {
+        let path = self.cursor_path(consumer);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
     }
 
     pub fn git_remote(&self, args: &[&str]) -> String {

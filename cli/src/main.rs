@@ -68,13 +68,7 @@ enum Command {
     /// Check git, repo, remote, pending inbox branches and cursors
     Doctor,
     /// Record that a consumer has processed an item
-    Ack {
-        consumer: String,
-        id: String,
-        /// Allow moving the cursor backwards
-        #[arg(long)]
-        force: bool,
-    },
+    Ack { consumer: String, id: String },
 }
 
 fn run(cli: Cli) -> CmdResult {
@@ -107,10 +101,10 @@ fn run(cli: Cli) -> CmdResult {
             let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
             cmd::show::run(&repo, &id, json)
         }
-        Command::Next { consumer, json } => cmd::next::run(&repo, &CursorStore::open()?, &consumer, json),
-        Command::Ack { consumer, id, force } => {
+        Command::Next { consumer, json } => cmd::next::run(&repo, &CursorStore::in_repo(&repo), &consumer, json),
+        Command::Ack { consumer, id } => {
             let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
-            cmd::ack::run(&repo, &CursorStore::open()?, &consumer, &id, force)
+            cmd::ack::run(&repo, &CursorStore::in_repo(&repo), &consumer, &id)
         }
     }
 }
