@@ -20,7 +20,7 @@ user-facing options considered but postponed are in
 
 - Source: [`ThePixelPilgrim/ablage`](https://github.com/ThePixelPilgrim/ablage) on GitHub.
 - Data repo (the server): `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git` (Forgejo).
-- CLI: `cd cli && cargo build`, binary at `cli/target/debug/ablage`. Default
-  repo dir is `~/ablage` (clone the data repo there), overridable with `$ABLAGE_DIR`.
+- CLI: `cd cli && cargo build`, binary at `cli/target/debug/ablage`. The
+  repository is the current directory; `ablage init` or `ablage clone` first.
 - App (testing): installed on the phone via Obtainium, pointed at GitHub
   prereleases for this repo with "include prereleases" enabled.

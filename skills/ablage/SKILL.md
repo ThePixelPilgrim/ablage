@@ -13,9 +13,10 @@ you choose (`kb-ingest` below). Two consumers never interfere.
 ## Setup check
 
 ```bash
+cd ~/knowledge-base                       # the ablage repository — cwd, not a fixed path
 ablage doctor
 ```
-All lines `ok` or `warn`. A `fail` on `repo` means the clone is missing: `git clone ssh://git@<forgejo>/<user>/ablage.git ~/ablage`. A `warn inbox N branch(es)` just means `pull` has work to do.
+All lines `ok` or `warn`. A `fail` on `repo` means this directory is not an ablage repository yet: `ablage clone ssh://git@<forgejo>/<user>/ablage.git` to check one out fresh, or `ablage init` to mark a repository that's already here (see `docs/superpowers/specs/2026-08-25-ablage-cli-cwd-design.md` for migrating an existing `~/ablage` checkout with `ablage import`). A `warn inbox N branch(es)` just means `pull` has work to do.
 
 ## Drain the queue
 
