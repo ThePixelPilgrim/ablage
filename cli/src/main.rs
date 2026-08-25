@@ -41,6 +41,8 @@ enum Command {
         /// Files to attach, in order
         files: Vec<PathBuf>,
     },
+    /// Copy items from another ablage repository (a local path or a git URL)
+    Import { source: String },
     /// Pull main, integrate inbox/<id> branches onto main, push, delete them
     Pull,
     /// List item ids in arrival order
@@ -92,6 +94,7 @@ fn run(cli: Cli) -> CmdResult {
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },
         ),
+        Command::Import { source } => cmd::import::run(&repo, &source),
         Command::Pull => cmd::pull::run(&repo),
         Command::Ls { after, json } => {
             let after = after.map(|a| ItemId::parse(&a).map_err(|e| Failure::usage(e.to_string()))).transpose()?;

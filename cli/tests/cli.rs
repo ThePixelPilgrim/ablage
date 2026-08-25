@@ -404,3 +404,90 @@ fn marked(dir: &std::path::Path) -> String {
         .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
+
+/// A source ablage repository with two items: one integrated by `pull` (a pure item
+/// commit) and one committed together with a note (a mixed commit).
+fn import_source(sb: &Sandbox) -> (String, String) {
+    let pure = "20260822T120000Z-aaaa".to_string();
+    let mixed = "20260822T130000Z-bbbb".to_string();
+    sb.push_orphan(&pure, "from the phone", &[("01-a.txt", b"a")]);
+    sb.ok(&["pull"]);
+
+    let dir = sb.clone.join("items/2026/08").join(&mixed);
+    fs::create_dir_all(dir.join("files")).unwrap();
+    fs::write(
+        dir.join("item.json"),
+        format!("{{\n  \"id\": \"{mixed}\",\n  \"created_at\": \"2026-08-22T13:00:00Z\",\n  \"source\": \"ablage-android\",\n  \"title\": null,\n  \"url\": null,\n  \"text\": null,\n  \"comment\": \"mixed\",\n  \"tags\": []\n}}\n"),
+    )
+    .unwrap();
+    fs::write(dir.join("files/01-b.txt"), b"b").unwrap();
+    fs::write(sb.clone.join("note.md"), "distilled knowledge\n").unwrap();
+    sb.git_clone(&["add", "."]);
+    sb.git_clone(&["commit", "-q", "-m", "item and note in one commit"]);
+    (pure, mixed)
+}
+
+#[test]
+fn import_cherry_picks_pure_item_commits_and_copies_mixed_ones() {
+    let sb = Sandbox::new("import");
+    let (pure, mixed) = import_source(&sb);
+    let source = sb.clone.to_str().unwrap().to_string();
+
+    let target = sb.init_repo("target");
+    sb.git_in(&target, &["commit", "-q", "--allow-empty", "-m", "base"]);
+
+    let out = sb.run_in(&target, &["import", &source]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "imported {pure}  items/2026/08/{pure}/\n\
+             imported {mixed}  items/2026/08/{mixed}/\n\
+             2 item(s) imported from {source}\n"
+        )
+    );
+
+    // Both item directories arrived, with their files.
+    assert!(target.join("items/2026/08").join(&pure).join("item.json").is_file());
+    assert_eq!(fs::read(target.join("items/2026/08").join(&pure).join("files/01-a.txt")).unwrap(), b"a");
+    assert_eq!(fs::read(target.join("items/2026/08").join(&mixed).join("files/01-b.txt")).unwrap(), b"b");
+    // Nothing outside items/ came along.
+    assert!(!target.join("note.md").exists());
+
+    // The pure commit keeps its subject; the mixed one is copied under a new subject.
+    let log = sb.git_in(&target, &["log", "--format=%s"]);
+    assert_eq!(
+        log,
+        format!("ablage: import {mixed}\nablage: {pure} from the phone\nbase")
+    );
+    assert_eq!(sb.git_in(&target, &["status", "--porcelain"]), "");
+
+    // Idempotent, and it never pushes (the target has no remote at all).
+    let again = sb.run_in(&target, &["import", &source]);
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(String::from_utf8_lossy(&again.stdout), "nothing to import\n");
+
+    // A dirty working tree is refused before anything happens.
+    fs::write(target.join("draft.md"), "wip\n").unwrap();
+    let dirty = sb.run_in(&target, &["import", &source]);
+    assert_eq!(dirty.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&dirty.stderr).contains("uncommitted"), "{}", String::from_utf8_lossy(&dirty.stderr));
+}
+
+#[test]
+fn import_into_a_repository_fresh_from_init_creates_a_root_commit() {
+    let sb = Sandbox::new("import-unborn");
+    let (pure, mixed) = import_source(&sb);
+    let source = sb.clone.to_str().unwrap().to_string();
+
+    let target = sb.init_repo("fresh-target");
+    let out = sb.run_in(&target, &["import", &source]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let log = sb.git_in(&target, &["log", "--format=%s"]);
+    assert_eq!(
+        log,
+        format!("ablage: import {mixed}\nablage: {pure} from the phone\nablage: init")
+    );
+    assert_eq!(sb.run_in(&target, &["ls"]).stdout, format!("{pure}\n{mixed}\n").into_bytes());
+}

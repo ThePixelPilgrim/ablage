@@ -106,6 +106,19 @@ impl Sandbox {
         git(&self.clone, args)
     }
 
+    /// git in any directory of the sandbox, with the test identity.
+    pub fn git_in(&self, dir: &Path, args: &[&str]) -> String {
+        git(dir, args)
+    }
+
+    /// A directory with an ablage repository in it: `ablage init`, no commits yet.
+    pub fn init_repo(&self, name: &str) -> PathBuf {
+        let dir = self.dir(name);
+        let out = self.run_in(&dir, &["init"]);
+        assert!(out.status.success(), "ablage init failed: {}", String::from_utf8_lossy(&out.stderr));
+        dir
+    }
+
     /// A fresh clone of the remote, for asserting what was pushed.
     pub fn fresh_clone(&self, name: &str) -> PathBuf {
         let dir = self.tmp.join(name);

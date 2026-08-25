@@ -66,6 +66,15 @@ impl Repo {
         Ok(ids)
     }
 
+    /// Is the item already committed on `HEAD`? `ls-tree` prints nothing for an
+    /// absent path and still exits 0 — unlike `cat-file -e`, which exits 128 and
+    /// would be indistinguishable from a real error.
+    pub fn on_main(&self, id: &ItemId) -> Result<bool, Failure> {
+        let path = id.relative_dir().join("item.json");
+        let out = self.git.run(&["ls-tree", "HEAD", "--", path.to_str().expect("ascii")])?;
+        Ok(!out.is_empty())
+    }
+
     pub fn read_item(&self, id: &ItemId) -> Result<Item, Failure> {
         let path = self.item_dir(id).join("item.json");
         let text = fs::read_to_string(&path)
