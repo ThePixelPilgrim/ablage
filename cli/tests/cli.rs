@@ -491,3 +491,147 @@ fn import_into_a_repository_fresh_from_init_creates_a_root_commit() {
     );
     assert_eq!(sb.run_in(&target, &["ls"]).stdout, format!("{pure}\n{mixed}\n").into_bytes());
 }
+
+#[test]
+fn init_creates_the_repository_on_main() {
+    let sb = Sandbox::new("init-branch");
+    let dir = sb.dir("branch");
+    let out = sb.run_in(&dir, &["init"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(sb.git_in(&dir, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+}
+
+#[test]
+fn clone_without_a_dir_uses_gits_default_directory() {
+    let sb = Sandbox::new("clone-default");
+    let here = sb.dir("standing");
+    // An unrelated repository the user happens to be standing in.
+    sb.git_in(&here, &["init", "-q", "-b", "main", "."]);
+    // A url whose last component is `.git`: git clones into `seed`, not into the cwd.
+    let url = sb.tmp.join("seed/.git");
+    let out = sb.run_in(&here, &["clone", url.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let root = here.join("seed").canonicalize().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("initialized {}\n", root.display()));
+    assert_eq!(marked(&root), "true");
+    assert_eq!(marked(&here), "", "the surrounding repository must not be marked");
+}
+
+#[test]
+fn an_empty_cursor_file_means_nothing_acked() {
+    let sb = Sandbox::new("cursor-empty");
+    let a = sb.ok(&["post", "--no-push", "-c", "a"]).trim().to_string();
+    for contents in ["", "\n", "  \n\n"] {
+        sb.write_cursor("kb-ingest", contents);
+        assert_eq!(sb.ok(&["next", "kb-ingest"]).trim(), a, "on {contents:?}");
+        let doc = sb.ok(&["doctor"]);
+        assert!(doc.contains("ok   cursors none yet"), "{doc}");
+    }
+    sb.ok(&["ack", "kb-ingest", &a]);
+    assert_eq!(fs::read_to_string(sb.cursor_path("kb-ingest")).unwrap(), format!("{a}\n"));
+}
+
+#[test]
+fn a_cursor_file_does_not_block_import() {
+    let sb = Sandbox::new("import-cursor");
+    let (pure, _mixed) = import_source(&sb);
+    let source = sb.clone.to_str().unwrap().to_string();
+    let target = sb.init_repo("cursor-target");
+
+    let out = sb.run_in(&target, &["import", &source]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ack = sb.run_in(&target, &["ack", "kb-ingest", &pure]);
+    assert!(ack.status.success(), "{}", String::from_utf8_lossy(&ack.stderr));
+
+    // The cursor is written but never committed; it must not deadlock import.
+    let again = sb.run_in(&target, &["import", &source]);
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(String::from_utf8_lossy(&again.stdout), "nothing to import\n");
+}
+
+#[test]
+fn import_prints_each_item_as_it_lands_and_names_an_interrupted_cherry_pick() {
+    let sb = Sandbox::new("import-partial");
+    let first = "20260822T110000Z-cccc";
+    let second = "20260822T120000Z-aaaa";
+    sb.push_orphan(first, "first", &[("01-c.txt", b"c")]);
+    sb.push_orphan(second, "second", &[("01-a.txt", b"a")]);
+    sb.ok(&["pull"]);
+    let source = sb.clone.to_str().unwrap().to_string();
+
+    let target = sb.init_repo("partial-target");
+    // A file of the second item is already on HEAD with different content, so its
+    // cherry-pick conflicts — after the first item has already been committed.
+    let dir = target.join("items/2026/08").join(second).join("files");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("01-a.txt"), b"different\n").unwrap();
+    sb.git_in(&target, &["add", "."]);
+    sb.git_in(&target, &["commit", "-q", "-m", "base"]);
+
+    let out = sb.run_in(&target, &["import", &source]);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("imported {first}  items/2026/08/{first}/")),
+        "the item that did land is reported: {stdout}"
+    );
+
+    // The next run names the cherry-pick, not "uncommitted changes".
+    let again = sb.run_in(&target, &["import", &source]);
+    assert_eq!(again.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("git cherry-pick --abort"), "{stderr}");
+}
+
+#[test]
+fn import_skips_an_item_stored_under_a_mismatched_shard() {
+    let sb = Sandbox::new("import-shard");
+    let src = sb.dir("shard-src");
+    sb.git_in(&src, &["init", "-q", "-b", "main", "."]);
+    let good = "20260822T090000Z-abcd";
+    let bad = "20260822T090000Z-badd";
+    for (shard, id) in [("2026/08", good), ("2025/01", bad)] {
+        let dir = src.join("items").join(shard).join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("item.json"), format!("{{\"id\": \"{id}\"}}\n")).unwrap();
+    }
+    sb.git_in(&src, &["add", "."]);
+    sb.git_in(&src, &["commit", "-q", "-m", "two items, one misfiled"]);
+
+    let target = sb.init_repo("shard-target");
+    let out = sb.run_in(&target, &["import", src.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(&format!("imported {good}")), "{stdout}");
+    assert!(!stdout.contains(bad), "{stdout}");
+    assert!(target.join("items/2026/08").join(good).join("item.json").is_file());
+}
+
+#[test]
+fn import_resolves_a_relative_source_against_the_current_directory() {
+    let sb = Sandbox::new("import-relative");
+    import_source(&sb);
+    let target = sb.init_repo("relative-target");
+    let sub = target.join("deep/er");
+    fs::create_dir_all(&sub).unwrap();
+
+    // `../clone` from the repository root would be the source repository; from the
+    // directory the user is standing in it is nothing at all.
+    let out = sb.run_in(&sub, &["import", "../clone"]);
+    assert_eq!(out.status.code(), Some(3), "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    assert!(!target.join("items").exists(), "nothing was imported from a path the user did not name");
+}
+
+#[test]
+fn a_failed_import_leaves_a_fresh_repository_untouched() {
+    let sb = Sandbox::new("import-nosource");
+    let target = sb.init_repo("nosource-target");
+    let out = sb.run_in(&target, &["import", sb.tmp.join("no-such-source").to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(&target)
+        .output()
+        .unwrap();
+    assert!(!head.status.success(), "no commit may be written when the source cannot be fetched");
+}

@@ -9,48 +9,83 @@ use std::process::{Command, Stdio};
 /// source, never overwrites, never pushes.
 pub fn run(repo: &Repo, source: &str) -> CmdResult {
     let git = &repo.git;
-    if !git.run(&["status", "--porcelain"])?.is_empty() {
+    // Only what a cherry-pick would touch has to be clean: `.ablage/cursors/*` is
+    // written by `ack` and deliberately never committed by the CLI (decision 4).
+    if git.run(&["rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"]).is_ok() {
+        return Err(Failure::usage(
+            "a cherry-pick is in progress; resolve it, or run 'git cherry-pick --abort', then re-run 'ablage import'",
+        ));
+    }
+    if dirty(repo)? {
         return Err(Failure::usage(
             "the working tree has uncommitted changes; commit or stash them, then re-run 'ablage import'",
         ));
     }
-    // A repository fresh from `ablage init` has nothing to cherry-pick onto.
-    if git.run(&["rev-parse", "--verify", "HEAD"]).is_err() {
-        git.run(&["commit", "-q", "--allow-empty", "-m", "ablage: init"])?;
-    }
 
-    git.run(&["fetch", "-q", &remote_arg(source), "main"])?;
+    let cwd = std::env::current_dir()?;
+    git.run(&["fetch", "-q", &remote_arg(&cwd, source), "main"])?;
 
-    let mut imported: Vec<ItemId> = Vec::new();
+    // A repository fresh from `ablage init` has no HEAD, so nothing can be present yet.
+    let unborn = git.run(&["rev-parse", "--verify", "HEAD"]).is_err();
+    let mut todo: Vec<ItemId> = Vec::new();
     for id in candidates(repo)? {
-        if repo.on_main(&id)? {
+        if !unborn && repo.on_main(&id)? {
             continue;
         }
-        import_one(repo, &id)?;
-        imported.push(id);
+        todo.push(id);
     }
 
-    if imported.is_empty() {
+    if todo.is_empty() {
         println!("nothing to import");
         return Ok(());
     }
-    for id in &imported {
+    // Only now, with something to import: a failed fetch leaves the repository alone.
+    if unborn {
+        git.run(&["commit", "-q", "--allow-empty", "-m", "ablage: init"])?;
+    }
+
+    let total = todo.len();
+    for id in &todo {
+        import_one(repo, id)?;
+        // Printed as it lands, so an interrupted import still says what arrived.
         println!("imported {id}  {}/", id.relative_dir().display());
     }
-    println!("{} item(s) imported from {source}", imported.len());
+    println!("{total} item(s) imported from {source}");
     Ok(())
 }
 
-/// A local path is a valid git remote, but it must not be read relative to the
-/// repository root the CLI runs git in.
-fn remote_arg(source: &str) -> String {
-    let path = Path::new(source);
-    if path.exists()
-        && let Ok(abs) = path.canonicalize()
-    {
-        return abs.to_string_lossy().into_owned();
+/// Uncommitted work a cherry-pick could collide with. `.ablage/` is the CLI's own
+/// area and never part of an item commit.
+fn dirty(repo: &Repo) -> Result<bool, Failure> {
+    let out = repo.git.run(&["status", "--porcelain"])?;
+    Ok(out.lines().any(|line| {
+        let path = line.get(3..).unwrap_or("").trim_matches('"');
+        !path.starts_with(".ablage/") && path != ".ablage"
+    }))
+}
+
+/// A local path is a valid git remote, but git runs in the repository root, so a
+/// relative source would be read from there instead of from where the user typed it.
+fn remote_arg(cwd: &Path, source: &str) -> String {
+    if is_url(source) {
+        return source.to_string();
     }
-    source.to_string()
+    let path = cwd.join(source);
+    match path.canonicalize() {
+        Ok(abs) => abs.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// `scheme://…`, or git's scp-like `host:path` — anything else is a local path.
+fn is_url(source: &str) -> bool {
+    if source.contains("://") {
+        return true;
+    }
+    match source.split_once(':') {
+        Some((host, _)) => !host.is_empty() && !host.contains('/') && !source.starts_with('.'),
+        None => false,
+    }
 }
 
 /// Every `items/*/*/*/item.json` in what was fetched, sorted (= arrival order).
@@ -62,9 +97,13 @@ fn candidates(repo: &Repo) -> Result<Vec<ItemId>, Failure> {
         if parts.len() != 5 || parts[0] != "items" || parts[4] != "item.json" {
             continue;
         }
-        if let Ok(id) = ItemId::parse(parts[3]) {
-            ids.push(id);
+        let Ok(id) = ItemId::parse(parts[3]) else { continue };
+        // A directory filed under a shard that disagrees with its id is not
+        // addressable by `id.relative_dir()`; skip it instead of failing the import.
+        if id.relative_dir().join("item.json").to_str() != Some(line) {
+            continue;
         }
+        ids.push(id);
     }
     ids.sort();
     ids.dedup();
@@ -86,7 +125,10 @@ fn import_one(repo: &Repo, id: &ItemId) -> Result<(), Failure> {
 
     let touched = git.run(&["show", "--name-only", "--format=", &sha])?;
     let prefix = format!("{rel}/");
-    let pure = touched.lines().filter(|l| !l.trim().is_empty()).all(|l| l.starts_with(&prefix));
+    let touched: Vec<&str> = touched.lines().filter(|l| !l.trim().is_empty()).collect();
+    // An empty name-only diff (a merge commit) is not a pure item commit: cherry-pick
+    // would refuse it, while the copy path handles it.
+    let pure = !touched.is_empty() && touched.iter().all(|l| l.starts_with(&prefix));
 
     if pure {
         // The normal case: `pull` creates exactly such commits, so the subject survives.

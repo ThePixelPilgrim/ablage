@@ -38,10 +38,11 @@ impl CursorStore {
     pub fn get(&self, consumer: &str) -> Result<Option<ItemId>, Failure> {
         Self::validate_name(consumer)?;
         match fs::read_to_string(self.dir.join(consumer)) {
-            Ok(s) => {
-                let line = sole_line(&s).ok_or_else(|| conflicting(consumer))?;
-                ItemId::parse(line).map(Some).map_err(Failure::other)
-            }
+            Ok(s) => match sole_line(&s) {
+                Line::None => Ok(None),
+                Line::One(line) => ItemId::parse(line).map(Some).map_err(Failure::other),
+                Line::Conflicted => Err(conflicting(consumer)),
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -54,7 +55,19 @@ impl CursorStore {
         let tmp = self.dir.join(format!("{consumer}.tmp"));
         fs::write(&tmp, format!("{id}\n"))?;
         fs::rename(&tmp, &path)?;
+        self.sweep_temp_files();
         Ok(())
+    }
+
+    /// Debris from an `ack` that was killed between write and rename would sit in a
+    /// git-tracked directory forever; the next successful `ack` clears it.
+    fn sweep_temp_files(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     pub fn list(&self) -> Result<Vec<(String, ItemId)>, Failure> {
@@ -77,12 +90,22 @@ impl CursorStore {
     }
 }
 
-/// The single non-empty line of a cursor file, or `None` when it carries a merge conflict.
-fn sole_line(text: &str) -> Option<&str> {
+/// What a cursor file holds: nothing (the same as no file at all), one id, or the
+/// traces of two parties acking under the same consumer name.
+enum Line<'a> {
+    None,
+    One(&'a str),
+    Conflicted,
+}
+
+fn sole_line(text: &str) -> Line<'_> {
     if text.lines().any(|l| l.starts_with("<<<<<<<") || l.starts_with("=======") || l.starts_with(">>>>>>>")) {
-        return None;
+        return Line::Conflicted;
     }
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next()?;
-    if lines.next().is_some() { None } else { Some(first) }
+    match (lines.next(), lines.next()) {
+        (None, _) => Line::None,
+        (Some(first), None) => Line::One(first),
+        (Some(_), Some(_)) => Line::Conflicted,
+    }
 }
