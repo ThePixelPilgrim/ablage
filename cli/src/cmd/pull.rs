@@ -24,7 +24,7 @@ pub fn run(repo: &Repo) -> CmdResult {
     let mut integrated: Vec<ItemId> = Vec::new();
     let mut picked = false;
     for (id, sha) in &pending {
-        if !on_main(repo, id)? {
+        if !repo.on_main(id)? {
             git.run(&["cherry-pick", sha])?;
             picked = true;
         }
@@ -49,15 +49,8 @@ pub fn run(repo: &Repo) -> CmdResult {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     git.run(&args).map_err(|e| Failure::git(format!("main is pushed, but deleting inbox branches failed; re-run pull.\n{e}")))?;
     for id in &integrated {
-        println!("integrated {id}");
+        println!("integrated {id}  {}/", id.relative_dir().display());
     }
+    println!("{} item(s) integrated into {}", integrated.len(), repo.root.display());
     Ok(())
-}
-
-/// `ls-tree` prints nothing for an absent path and still exits 0 — unlike
-/// `cat-file -e`, which exits 128 and would be indistinguishable from a real error.
-fn on_main(repo: &Repo, id: &ItemId) -> Result<bool, Failure> {
-    let path = id.relative_dir().join("item.json");
-    let out = repo.git.run(&["ls-tree", "HEAD", "--", path.to_str().expect("ascii")])?;
-    Ok(!out.is_empty())
 }

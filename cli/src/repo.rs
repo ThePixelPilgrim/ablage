@@ -10,20 +10,33 @@ pub struct Repo {
     pub git: Git,
 }
 
+pub const MARK: &str = "ablage.initialized";
+
+const NOT_A_REPO: &str = "not an ablage repository (run 'ablage init' here, or 'ablage clone <url>')";
+
+/// The top level of the git working tree `git` runs in, absolute.
+pub fn toplevel(git: &Git) -> Result<PathBuf, Failure> {
+    let out = git.run(&["rev-parse", "--show-toplevel"])?;
+    let path = PathBuf::from(out);
+    Ok(path.canonicalize().unwrap_or(path))
+}
+
+/// `git config --local ablage.initialized true` — the mark lives in the clone, uncommitted.
+pub fn mark_initialized(git: &Git) -> Result<(), Failure> {
+    git.run(&["config", "--local", MARK, "true"])?;
+    Ok(())
+}
+
 impl Repo {
-    /// `--repo` → `$ABLAGE_DIR` → `~/ablage`. Must be a git working tree.
-    pub fn open(explicit: Option<PathBuf>) -> Result<Repo, Failure> {
-        let root = explicit
-            .or_else(|| std::env::var_os("ABLAGE_DIR").map(PathBuf::from))
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("ablage")))
-            .ok_or_else(|| Failure::usage("no repository: pass --repo, set ABLAGE_DIR, or have a HOME"))?;
-        if !root.join(".git").exists() {
-            return Err(Failure::usage(format!(
-                "{} is not a git working tree; clone the ablage repository there or pass --repo",
-                root.display()
-            )));
+    /// The repository is the one the process stands in, and it must be marked.
+    pub fn open() -> Result<Repo, Failure> {
+        let cwd = std::env::current_dir()?;
+        let root = toplevel(&Git::new(&cwd)).map_err(|_| Failure::usage(NOT_A_REPO))?;
+        let git = Git::new(&root);
+        match git.run(&["config", "--local", "--get", MARK]) {
+            Ok(v) if v == "true" => Ok(Repo { git, root }),
+            _ => Err(Failure::usage(NOT_A_REPO)),
         }
-        Ok(Repo { git: Git::new(&root), root })
     }
 
     pub fn item_dir(&self, id: &ItemId) -> PathBuf {
@@ -51,6 +64,15 @@ impl Repo {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// Is the item already committed on `HEAD`? `ls-tree` prints nothing for an
+    /// absent path and still exits 0 — unlike `cat-file -e`, which exits 128 and
+    /// would be indistinguishable from a real error.
+    pub fn on_main(&self, id: &ItemId) -> Result<bool, Failure> {
+        let path = id.relative_dir().join("item.json");
+        let out = self.git.run(&["ls-tree", "HEAD", "--", path.to_str().expect("ascii")])?;
+        Ok(!out.is_empty())
     }
 
     pub fn read_item(&self, id: &ItemId) -> Result<Item, Failure> {

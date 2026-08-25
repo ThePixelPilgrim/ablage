@@ -21,7 +21,7 @@ the `ablage` CLI. The git remote is the server. Three components:
 | touch SSH, keys, JGit or MINA | `android/app/src/main/java/de/nereide/ablage/domain/git/` and `~/Projects/strohhalm/CLAUDE.md` "Environment gotchas" |
 
 The real data repo is `ssh://git@code.nereide.de/ThePixelPilgrim/ablage-dokumente.git`;
-the CLI expects it checked out at `~/ablage` (override with `$ABLAGE_DIR`).
+the repository is the current directory; `ablage init` or `ablage clone` first.
 
 ## Non-negotiable constraints
 

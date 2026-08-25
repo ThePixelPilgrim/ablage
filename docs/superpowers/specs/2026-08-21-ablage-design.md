@@ -331,10 +331,11 @@ pure Rust, no `-sys` crates, external tools as subprocesses.
   doctor` and every command preflight for `git` and fail with an install hint.
 - Crates: `clap` (derive), `serde`, `serde_json`, `chrono` (serde, clock),
   `anyhow`, `sha2`, `rand`. Nothing else without a stated reason.
-- Repository path: `--repo PATH`, else `$ABLAGE_DIR`, else `~/ablage`.
-- Cursors: `$XDG_STATE_HOME/ablage/cursors/<consumer>` (default
-  `~/.local/state/…`), one line, the last acked id. Missing file = nothing
-  acked.
+- Repository path and cursor storage: superseded by
+  [`2026-08-25-ablage-cli-cwd-design.md`](2026-08-25-ablage-cli-cwd-design.md)
+  — the repository is the current directory (`git rev-parse --show-toplevel`,
+  marked by `ablage init`/`ablage clone`), cursors live in
+  `.ablage/cursors/<consumer>`, tracked by git.
 
 | command | behaviour |
 | --- | --- |

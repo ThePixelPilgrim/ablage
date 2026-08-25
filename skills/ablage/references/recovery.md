@@ -2,7 +2,7 @@
 
 ## `ablage pull` exits 3 with "push … rejected"
 Another machine pushed `main` in between. `pull` already retried once with a
-rebase. Run `ablage pull` again; if it still fails, `cd ~/ablage && git status`
+rebase. Run `ablage pull` again; if it still fails, `git status` in the knowledge base
 — a cherry-pick in progress means a conflict, which the layout makes impossible
 unless someone hand-edited `main`. `git cherry-pick --abort`, then `pull`.
 

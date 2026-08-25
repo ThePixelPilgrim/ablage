@@ -39,6 +39,18 @@ impl Git {
         }
     }
 
+    /// Runs git with its stdout piped, so another process can read it
+    /// (`git archive … | tar -x`). The caller waits for the child.
+    pub fn stdout_child(&self, args: &[&str]) -> Result<std::process::Child, Failure> {
+        Command::new("git")
+            .args(args)
+            .current_dir(&self.dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| Failure::git(format!("cannot run git in {}: {e}", self.dir.display())))
+    }
+
     fn spawn(&self, args: &[&str]) -> Result<std::process::Output, Failure> {
         Command::new("git")
             .args(args)

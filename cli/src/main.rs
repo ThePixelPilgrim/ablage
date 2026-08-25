@@ -12,15 +12,19 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "ablage", version, about = "Drain items shared from a phone into a git repository")]
 struct Cli {
-    /// Path of the local clone (default: $ABLAGE_DIR, then ~/ablage)
-    #[arg(long, global = true)]
-    repo: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Mark the current git repository (creating one if needed) as an ablage repository
+    Init,
+    /// git clone <url> [dir] and mark the result as an ablage repository
+    Clone {
+        url: String,
+        dir: Option<String>,
+    },
     /// Create an item exactly as the app would, commit, push
     Post {
         #[arg(short, long)]
@@ -37,6 +41,8 @@ enum Command {
         /// Files to attach, in order
         files: Vec<PathBuf>,
     },
+    /// Copy items from another ablage repository (a local path or a git URL)
+    Import { source: String },
     /// Pull main, integrate inbox/<id> branches onto main, push, delete them
     Pull,
     /// List item ids in arrival order
@@ -64,27 +70,31 @@ enum Command {
     /// Check git, repo, remote, pending inbox branches and cursors
     Doctor,
     /// Record that a consumer has processed an item
-    Ack {
-        consumer: String,
-        id: String,
-        /// Allow moving the cursor backwards
-        #[arg(long)]
-        force: bool,
-    },
+    Ack { consumer: String, id: String },
 }
 
 fn run(cli: Cli) -> CmdResult {
-    if let Command::Doctor = cli.command {
-        return cmd::doctor::run(cli.repo);
+    match &cli.command {
+        Command::Doctor => return cmd::doctor::run(),
+        Command::Init => {
+            Git::preflight()?;
+            return cmd::init::run();
+        }
+        Command::Clone { url, dir } => {
+            Git::preflight()?;
+            return cmd::clone::run(url, dir.as_deref());
+        }
+        _ => {}
     }
     Git::preflight()?;
-    let repo = Repo::open(cli.repo)?;
+    let repo = Repo::open()?;
     match cli.command {
-        Command::Doctor => unreachable!(),
+        Command::Doctor | Command::Init | Command::Clone { .. } => unreachable!(),
         Command::Post { comment, url, title, text, no_push, files } => cmd::post::run(
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },
         ),
+        Command::Import { source } => cmd::import::run(&repo, &source),
         Command::Pull => cmd::pull::run(&repo),
         Command::Ls { after, json } => {
             let after = after.map(|a| ItemId::parse(&a).map_err(|e| Failure::usage(e.to_string()))).transpose()?;
@@ -94,10 +104,10 @@ fn run(cli: Cli) -> CmdResult {
             let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
             cmd::show::run(&repo, &id, json)
         }
-        Command::Next { consumer, json } => cmd::next::run(&repo, &CursorStore::open()?, &consumer, json),
-        Command::Ack { consumer, id, force } => {
+        Command::Next { consumer, json } => cmd::next::run(&repo, &CursorStore::in_repo(&repo), &consumer, json),
+        Command::Ack { consumer, id } => {
             let id = ItemId::parse(&id).map_err(|e| Failure::usage(e.to_string()))?;
-            cmd::ack::run(&repo, &CursorStore::open()?, &consumer, &id, force)
+            cmd::ack::run(&repo, &CursorStore::in_repo(&repo), &consumer, &id)
         }
     }
 }
