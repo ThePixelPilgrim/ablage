@@ -86,6 +86,8 @@ fn show_prints_item_and_files_with_size_and_blob() {
     let id = sb.ok(&["post", "--no-push", "-c", "c", f.to_str().unwrap()]).trim().to_string();
 
     let human = sb.ok(&["show", &id]);
+    let dir = sb.root().join("items").join(&id[..4]).join(&id[4..6]).join(&id);
+    assert_eq!(human.lines().next().unwrap(), format!("dir: {}", dir.display()));
     assert!(human.contains("\"comment\": \"c\""));
     assert!(human.contains("01-note.txt"));
     assert!(human.contains("6 B"));
@@ -163,7 +165,15 @@ fn pull_integrates_inbox_branches_in_id_order_and_deletes_them() {
     assert_eq!(sb.remote_branches().len(), 3);
 
     let out = sb.ok(&["pull"]);
-    assert_eq!(out, "integrated 20260822T090000Z-aaaa\nintegrated 20260822T100000Z-bbbb\n");
+    assert_eq!(
+        out,
+        format!(
+            "integrated 20260822T090000Z-aaaa  items/2026/08/20260822T090000Z-aaaa/\n\
+             integrated 20260822T100000Z-bbbb  items/2026/08/20260822T100000Z-bbbb/\n\
+             2 item(s) integrated into {}\n",
+            sb.root().display()
+        )
+    );
 
     assert_eq!(sb.remote_branches(), vec!["main".to_string()]);
     assert_eq!(sb.ok(&["ls"]), "20260822T090000Z-aaaa\n20260822T100000Z-bbbb\n");
@@ -195,7 +205,14 @@ fn pull_survives_a_concurrent_integration_from_another_machine() {
     git_other(&["push", "-q", "origin", "main"]);
 
     // Our clone is now behind, and the branch still exists: pull must end with one commit for the item.
-    assert_eq!(sb.ok(&["pull"]), "integrated 20260822T110000Z-cccc\n");
+    assert_eq!(
+        sb.ok(&["pull"]),
+        format!(
+            "integrated 20260822T110000Z-cccc  items/2026/08/20260822T110000Z-cccc/\n\
+             1 item(s) integrated into {}\n",
+            sb.root().display()
+        )
+    );
     assert_eq!(sb.remote_branches(), vec!["main".to_string()]);
     assert_eq!(sb.git_remote(&["rev-list", "--count", "main"]), "2");
 }

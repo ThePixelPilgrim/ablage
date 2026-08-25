@@ -11,6 +11,7 @@ pub fn run(repo: &Repo, id: &ItemId, json: bool) -> CmdResult {
         println!("{}", serde_json::to_string(&doc).expect("serialises"));
         return Ok(());
     }
+    println!("dir: {}", dir.display());
     print!("{}", item.to_json());
     if !files.is_empty() {
         println!("files:");

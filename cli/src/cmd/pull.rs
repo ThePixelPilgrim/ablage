@@ -49,8 +49,9 @@ pub fn run(repo: &Repo) -> CmdResult {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     git.run(&args).map_err(|e| Failure::git(format!("main is pushed, but deleting inbox branches failed; re-run pull.\n{e}")))?;
     for id in &integrated {
-        println!("integrated {id}");
+        println!("integrated {id}  {}/", id.relative_dir().display());
     }
+    println!("{} item(s) integrated into {}", integrated.len(), repo.root.display());
     Ok(())
 }
 

@@ -73,6 +73,11 @@ impl Sandbox {
         self.ablage_in(dir).args(args).output().expect("ablage runs")
     }
 
+    /// The repository root as the CLI resolves it (canonical).
+    pub fn root(&self) -> PathBuf {
+        self.clone.canonicalize().unwrap()
+    }
+
     /// A directory inside the sandbox, created.
     pub fn dir(&self, name: &str) -> PathBuf {
         let p = self.tmp.join(name);
