@@ -2,9 +2,8 @@ use crate::cursor::CursorStore;
 use crate::exit::{CmdResult, Failure};
 use crate::git::Git;
 use crate::repo::Repo;
-use std::path::PathBuf;
 
-pub fn run(repo_arg: Option<PathBuf>) -> CmdResult {
+pub fn run() -> CmdResult {
     let mut failed = false;
     let mut report = |level: &str, what: &str, detail: String| {
         if level == "fail" {
@@ -18,7 +17,7 @@ pub fn run(repo_arg: Option<PathBuf>) -> CmdResult {
         Err(e) => report("fail", "git", e.message),
     }
 
-    let repo = match Repo::open(repo_arg) {
+    let repo = match Repo::open() {
         Ok(r) => {
             report("ok", "repo", r.root.display().to_string());
             Some(r)

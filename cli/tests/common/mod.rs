@@ -40,23 +40,44 @@ impl Sandbox {
         git(&tmp, &["clone", "-q", remote.to_str().unwrap(), clone.to_str().unwrap()]);
         let state = tmp.join("state");
         fs::create_dir_all(&state).unwrap();
-        Sandbox { tmp, remote, clone, state }
+        let sb = Sandbox { tmp, remote, clone, state };
+        // The clone becomes an ablage repository the way a user makes one.
+        let out = sb.run_in(&sb.clone, &["init"]);
+        assert!(out.status.success(), "ablage init failed: {}", String::from_utf8_lossy(&out.stderr));
+        sb
     }
 
-    pub fn ablage(&self) -> Command {
+    /// The binary, run in `dir` — the CLI discovers the repository from its cwd.
+    pub fn ablage_in(&self, dir: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ablage"));
-        c.env("ABLAGE_DIR", &self.clone)
+        c.current_dir(dir)
             .env("ABLAGE_STATE_DIR", &self.state)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .env_remove("HOME"); // the CLI must not fall back to ~/ablage in tests
+            .env_remove("ABLAGE_DIR")
+            .env_remove("HOME"); // no hidden default repository in tests
         c
+    }
+
+    pub fn ablage(&self) -> Command {
+        self.ablage_in(&self.clone)
     }
 
     pub fn run(&self, args: &[&str]) -> Output {
         self.ablage().args(args).output().expect("ablage runs")
+    }
+
+    pub fn run_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.ablage_in(dir).args(args).output().expect("ablage runs")
+    }
+
+    /// A directory inside the sandbox, created.
+    pub fn dir(&self, name: &str) -> PathBuf {
+        let p = self.tmp.join(name);
+        fs::create_dir_all(&p).unwrap();
+        p
     }
 
     pub fn ok(&self, args: &[&str]) -> String {

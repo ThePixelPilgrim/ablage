@@ -225,7 +225,115 @@ fn doctor_reports_green_on_a_healthy_setup() {
 #[test]
 fn doctor_fails_without_a_repo() {
     let sb = Sandbox::new("doctor-norepo");
-    let out = sb.ablage().env("ABLAGE_DIR", sb.tmp.join("nowhere")).arg("doctor").output().unwrap();
+    let elsewhere = sb.dir("nowhere");
+    let out = sb.run_in(&elsewhere, &["doctor"]);
     assert_eq!(out.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("fail repo "));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("fail repo "), "{stdout}");
+    assert!(stdout.contains("not an ablage repository"), "{stdout}");
+}
+
+#[test]
+fn doctor_prints_the_resolved_root() {
+    let sb = Sandbox::new("doctor-root");
+    let out = sb.ok(&["doctor"]);
+    let root = sb.clone.canonicalize().unwrap();
+    assert!(out.contains(&format!("ok   repo {}", root.display())), "{out}");
+}
+
+#[test]
+fn outside_a_git_repository_is_a_usage_error() {
+    let sb = Sandbox::new("discovery-nogit");
+    let plain = sb.dir("plain");
+    let out = sb.run_in(&plain, &["ls"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("not an ablage repository (run 'ablage init' here, or 'ablage clone <url>')"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn an_unmarked_git_repository_is_a_usage_error() {
+    let sb = Sandbox::new("discovery-unmarked");
+    let plain = sb.dir("unmarked");
+    std::process::Command::new("git").args(["init", "-q", "-b", "main", "."]).current_dir(&plain).output().unwrap();
+    let out = sb.run_in(&plain, &["ls"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not an ablage repository"));
+}
+
+#[test]
+fn a_marked_repository_is_found_from_a_subdirectory() {
+    let sb = Sandbox::new("discovery-subdir");
+    let id = sb.ok(&["post", "--no-push", "-c", "deep"]).trim().to_string();
+    let sub = sb.clone.join("items").join(&id[..4]);
+    let out = sb.run_in(&sub, &["ls"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{id}\n"));
+}
+
+#[test]
+fn init_creates_a_git_repository_and_marks_it_and_is_idempotent() {
+    let sb = Sandbox::new("init");
+    let dir = sb.dir("fresh");
+    let out = sb.run_in(&dir, &["init"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let root = dir.canonicalize().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("initialized {}\n", root.display()));
+    assert!(dir.join(".git").is_dir());
+    assert_eq!(marked(&dir), "true");
+    // Nothing else is created.
+    assert!(!dir.join("items").exists() && !dir.join(".ablage").exists());
+    // Twice is a no-op, exit 0.
+    let again = sb.run_in(&dir, &["init"]);
+    assert!(again.status.success());
+    assert_eq!(marked(&dir), "true");
+}
+
+#[test]
+fn init_inside_a_git_repository_marks_its_top_level() {
+    let sb = Sandbox::new("init-subdir");
+    let dir = sb.dir("existing");
+    std::process::Command::new("git").args(["init", "-q", "-b", "main", "."]).current_dir(&dir).output().unwrap();
+    let sub = dir.join("deep/er");
+    fs::create_dir_all(&sub).unwrap();
+    let out = sb.run_in(&sub, &["init"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let root = dir.canonicalize().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("initialized {}\n", root.display()));
+    assert_eq!(marked(&dir), "true");
+}
+
+#[test]
+fn clone_marks_the_result() {
+    let sb = Sandbox::new("clone");
+    let where_ = sb.dir("cloning");
+    let out = sb.run_in(&where_, &["clone", sb.remote.to_str().unwrap(), "kb"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let root = where_.join("kb").canonicalize().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("initialized {}\n", root.display()));
+    assert_eq!(marked(&root), "true");
+    // And the CLI works in it.
+    assert!(sb.run_in(&root, &["ls"]).status.success());
+}
+
+#[test]
+fn clone_passes_gits_error_through() {
+    let sb = Sandbox::new("clone-bad");
+    let where_ = sb.dir("cloning-bad");
+    let out = sb.run_in(&where_, &["clone", sb.tmp.join("no-such-repo.git").to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!String::from_utf8_lossy(&out.stderr).is_empty());
+}
+
+fn marked(dir: &std::path::Path) -> String {
+    let out = std::process::Command::new("git")
+        .args(["config", "--local", "--get", "ablage.initialized"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }

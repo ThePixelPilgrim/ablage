@@ -12,15 +12,19 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "ablage", version, about = "Drain items shared from a phone into a git repository")]
 struct Cli {
-    /// Path of the local clone (default: $ABLAGE_DIR, then ~/ablage)
-    #[arg(long, global = true)]
-    repo: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Mark the current git repository (creating one if needed) as an ablage repository
+    Init,
+    /// git clone <url> [dir] and mark the result as an ablage repository
+    Clone {
+        url: String,
+        dir: Option<String>,
+    },
     /// Create an item exactly as the app would, commit, push
     Post {
         #[arg(short, long)]
@@ -74,13 +78,22 @@ enum Command {
 }
 
 fn run(cli: Cli) -> CmdResult {
-    if let Command::Doctor = cli.command {
-        return cmd::doctor::run(cli.repo);
+    match &cli.command {
+        Command::Doctor => return cmd::doctor::run(),
+        Command::Init => {
+            Git::preflight()?;
+            return cmd::init::run();
+        }
+        Command::Clone { url, dir } => {
+            Git::preflight()?;
+            return cmd::clone::run(url, dir.as_deref());
+        }
+        _ => {}
     }
     Git::preflight()?;
-    let repo = Repo::open(cli.repo)?;
+    let repo = Repo::open()?;
     match cli.command {
-        Command::Doctor => unreachable!(),
+        Command::Doctor | Command::Init | Command::Clone { .. } => unreachable!(),
         Command::Post { comment, url, title, text, no_push, files } => cmd::post::run(
             &repo,
             cmd::post::PostArgs { comment, url, title, text, files, no_push },

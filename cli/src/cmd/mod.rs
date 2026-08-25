@@ -1,5 +1,7 @@
 pub mod ack;
+pub mod clone;
 pub mod doctor;
+pub mod init;
 pub mod ls;
 pub mod next;
 pub mod post;
